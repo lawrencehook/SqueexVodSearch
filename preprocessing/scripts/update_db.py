@@ -22,6 +22,7 @@ Common usage:
 import argparse
 import glob
 import gzip
+import html
 import json
 import os
 import re
@@ -105,7 +106,9 @@ def parse_vtt(vtt_path: str, sw: set) -> dict:
 
     for caption in webvtt.read(vtt_path):
         start = get_sec(caption.start)
-        text = re.sub(r"\[.*?\]", "", caption.text).strip().lower()
+        raw_text = html.unescape(caption.text)
+        text = re.sub(r"\[.*?\]", "", raw_text).strip().lower()
+        text = re.sub(r"^>>\s*", "", text)
 
         if "\n" in text:
             continue

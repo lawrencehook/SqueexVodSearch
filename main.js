@@ -1,34 +1,139 @@
 // const HOST = 'http://localhost:3003';
 const HOST = 'https://server.lawrencehook.com/SqueexVodSearch';
 
-let activeSearchController = null;
+const PAGE_SIZE = 40;
+const INITIAL_SEGMENTS_PER_VIDEO = 5;
 
-async function sendRequest(word, signal) {
+/* DOM refs */
+const qs = (q, r = document) => r.querySelector(q);
+const qsa = (q, r = document) => r.querySelectorAll(q);
+
+const searchContainer = qs('#search-container');
+const input = qs('#search-input');
+const clearBtn = qs('#clear-btn');
+const spinner = qs('#loading-spinner');
+const randomBtn = qs('#random-btn');
+const shareBtn = qs('#share-btn');
+const suggestionsEl = qs('#suggestions');
+const sugLeftBtn = qs('.sug-scroll.left');
+const sugRightBtn = qs('.sug-scroll.right');
+
+const chartPanel = qs('#chart-panel');
+const statsMain = qs('#stats-main');
+const statsUpdated = qs('#stats-updated');
+const resetZoomBtn = qs('#reset-zoom-btn');
+const rangeBtns = qsa('#chart-range-buttons button');
+const ctx = qs('#barchart');
+const infoMessage = qs('#info-message');
+
+const playerDock = qs('#player-dock');
+const playerIframe = qs('#player-iframe');
+const playerTitle = qs('#player-title');
+const playerDate = qs('#player-date');
+const playerExtLink = qs('#player-ext-link');
+const playerCloseBtn = qs('#player-close-btn');
+const playerCaption = qs('#player-caption');
+const playerTimestamps = qs('#player-timestamps');
+
+const resultsSection = qs('#results-section');
+const visibleCountEl = qs('#visible-count');
+const filterInput = qs('#filter-input');
+const expandAllBtn = qs('#expand-all-btn');
+const sortBtns = qsa('#sort-buttons button');
+const resultsList = qs('#results-list');
+const loadMoreBar = qs('#load-more-bar');
+const loadMoreBtn = qs('#load-more-btn');
+const loadAllBtn = qs('#load-all-btn');
+
+/* State */
+let activeSearchController = null;
+let chart = null;
+let currentWord = '';
+let currentSegments = {};
+let currentMeta = {};
+let currentUpdatedAt = '';
+let chartVideoIds = [];
+let chartGlobalMin = null;
+let chartGlobalMax = null;
+let activeRangeMin = null;
+let activeRangeMax = null;
+let isZoomed = false;
+let hoverDateX = null;
+
+let currentSort = 'newest';
+let currentFilter = '';
+let visibleLimit = PAGE_SIZE;
+let allExpanded = false;
+let expandedVideos = new Set();
+let randomPool = [];
+let activePlayback = null; // { vid, startTime }
+
+/* Formatting helpers */
+const dateFormatter = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+
+function formatDate(dateVal) {
+  const d = new Date(dateVal);
+  if (Number.isNaN(d.getTime())) return '';
+  return dateFormatter.format(d);
+}
+
+function formatTimestamp(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = n => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function decodeCaptionText(text) {
+  if (!text) return '';
+  return text
+    .replace(/&gt;&gt;\s*/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;/g, "'");
+}
+
+function appendHighlightedText(parent, text, regex) {
+  const clean = decodeCaptionText(text);
+  const parts = clean.split(regex);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    if (i % 2 === 1) {
+      const mark = document.createElement('mark');
+      mark.textContent = part;
+      parent.append(mark);
+    } else {
+      parent.append(document.createTextNode(part));
+    }
+  }
+}
+
+/* API */
+async function fetchSearch(word, signal) {
   const url = `${HOST}/${encodeURIComponent(word.trim())}`;
   const resp = await fetch(url, { signal });
-  if (!resp.ok) {
-    throw new Error(`HTTP ${resp.status}`);
-  }
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   return resp.json();
 }
 
-const vidContainerTemplate = qs('#template-video-container');
-const segmentTemplate = qs('#segment-template');
-const resultsContainer = qs('#results-container');
-const ctx = qs('#barchart');
-const spinner = qs('#loading-spinner');
-const scrollLeftBtn = qs('.results-scroll.left');
-const scrollRightBtn = qs('.results-scroll.right');
-let chart;
-let currentWord = '';
-let chartVideoIds = []; // Maps bar index to array of video IDs for that date
-let chartGlobalMin = null;
-let chartGlobalMax = null;
-let hoverDateX = null;
-
+/* Chart hover date plugin */
 const hoverDatePlugin = {
   id: 'hoverDate',
-  afterEvent(chart, args) {
+  afterEvent(chartInstance, args) {
     const event = args.event;
     const prevX = hoverDateX;
     if (event.type === 'mousemove' && args.inChartArea) {
@@ -37,228 +142,430 @@ const hoverDatePlugin = {
       hoverDateX = null;
     }
     if (hoverDateX !== prevX) {
-      chart.draw();
+      chartInstance.draw();
     }
   },
-  afterDraw(chart) {
+  afterDraw(chartInstance) {
     if (hoverDateX === null) return;
-    const xScale = chart.scales.x;
+    const xScale = chartInstance.scales.x;
     const dateVal = xScale.getValueForPixel(hoverDateX);
     if (!dateVal) return;
-    const date = new Date(dateVal);
-    const label = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    const ctx = chart.ctx;
+    const label = new Date(dateVal).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const c = chartInstance.ctx;
     const colors = getChartColors();
-    ctx.save();
-    ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillStyle = colors.text;
-    ctx.textAlign = 'center';
-    ctx.fillText(label, hoverDateX, chart.chartArea.bottom + 14);
-    ctx.restore();
-  }
+    c.save();
+    c.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.fillStyle = colors.text;
+    c.textAlign = 'center';
+    c.fillText(label, hoverDateX, chartInstance.chartArea.bottom + 13);
+    c.restore();
+  },
 };
 
-// Double-click chart to reset zoom (registered once)
 ctx.addEventListener('dblclick', () => {
   if (!chart) return;
-  chart.resetZoom();
-  setChartRange('all');
+  resetZoom();
 }, true);
 
-// Generic horizontal scroll button setup
-function setupScrollButtons(container, leftBtn, rightBtn, scrollAmount) {
-  leftBtn.addEventListener('click', () => {
-    container.scrollBy({ left: -scrollAmount, behavior: 'smooth' });
-  });
-  rightBtn.addEventListener('click', () => {
-    container.scrollBy({ left: scrollAmount, behavior: 'smooth' });
-  });
-  leftBtn.addEventListener('dblclick', () => {
-    container.scrollTo({ left: 0, behavior: 'smooth' });
-  });
-  rightBtn.addEventListener('dblclick', () => {
-    container.scrollTo({ left: container.scrollWidth, behavior: 'smooth' });
-  });
-  function update() {
-    const { scrollLeft, scrollWidth, clientWidth } = container;
-    leftBtn.classList.toggle('visible', scrollLeft > 0);
-    rightBtn.classList.toggle('visible', scrollLeft + clientWidth < scrollWidth - 1);
-  }
-  container.addEventListener('scroll', update);
-  new ResizeObserver(update).observe(container);
-  return update;
+/* Suggestions horizontal scroll */
+function updateSuggestionsScroll() {
+  const { scrollLeft, scrollWidth, clientWidth } = suggestionsEl;
+  sugLeftBtn.classList.toggle('visible', scrollLeft > 2);
+  sugRightBtn.classList.toggle('visible', scrollLeft + clientWidth < scrollWidth - 2);
 }
 
-const updateResultsScroll = setupScrollButtons(resultsContainer, scrollLeftBtn, scrollRightBtn, 320);
+sugLeftBtn.addEventListener('click', () => suggestionsEl.scrollBy({ left: -240, behavior: 'smooth' }));
+sugRightBtn.addEventListener('click', () => suggestionsEl.scrollBy({ left: 240, behavior: 'smooth' }));
+suggestionsEl.addEventListener('scroll', updateSuggestionsScroll);
+new ResizeObserver(updateSuggestionsScroll).observe(suggestionsEl);
 
-function filterVideosByChartRange() {
+/* Inline YouTube Player */
+function openPlayer(vid, startTime, captionText) {
+  const meta = currentMeta[vid];
+  const segments = currentSegments[vid] || [];
+  const t = Math.max(0, Math.floor(Number(startTime) || 0) - 3);
+
+  activePlayback = { vid, startTime: Number(startTime) };
+  playerDock.hidden = false;
+  playerIframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?start=${t}&autoplay=1&rel=0`;
+
+  playerTitle.textContent = meta ? meta.title : vid;
+  playerTitle.href = `https://www.youtube.com/watch?v=${vid}&t=${t}`;
+  playerDate.textContent = meta ? formatDate(meta.upload_date) : '';
+  playerExtLink.href = `https://www.youtube.com/watch?v=${vid}&t=${t}`;
+
+  const highlightRegex = new RegExp(`(${escapeRegExp(currentWord)})`, 'gi');
+  playerCaption.replaceChildren();
+  const tsSpan = document.createElement('span');
+  tsSpan.className = 'seg-time';
+  tsSpan.style.marginRight = '8px';
+  tsSpan.textContent = formatTimestamp(startTime);
+  playerCaption.append(tsSpan);
+  appendHighlightedText(playerCaption, captionText || '', highlightRegex);
+
+  playerTimestamps.replaceChildren();
+  segments.forEach(([segStart, segText]) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = formatTimestamp(segStart);
+    btn.title = segText;
+    if (Number(segStart) === Number(startTime)) btn.classList.add('active');
+    btn.addEventListener('click', () => openPlayer(vid, segStart, segText));
+    playerTimestamps.append(btn);
+  });
+
+  syncPlayingRowHighlight();
+}
+
+function closePlayer() {
+  activePlayback = null;
+  playerDock.hidden = true;
+  playerIframe.src = 'about:blank';
+  syncPlayingRowHighlight();
+}
+
+function syncPlayingRowHighlight() {
+  qsa('.segment-row.playing', resultsList).forEach(el => el.classList.remove('playing'));
+  if (!activePlayback) return;
+  const sel = `.video-row[data-video-id="${activePlayback.vid}"] .segment-row[data-start="${activePlayback.startTime}"]`;
+  const row = qs(sel, resultsList);
+  if (row) row.classList.add('playing');
+}
+
+playerCloseBtn.addEventListener('click', closePlayer);
+
+/* Filtering, sorting & dynamic stats */
+function getFilteredSortedEntries() {
+  const filterLower = currentFilter.trim().toLowerCase();
+  const entries = [];
+
+  for (const [vid, vidSegments] of Object.entries(currentSegments)) {
+    const m = currentMeta[vid];
+    if (!m) continue;
+    const ts = new Date(m.upload_date).getTime();
+
+    if (activeRangeMin !== null && activeRangeMax !== null) {
+      if (ts < activeRangeMin || ts > activeRangeMax) continue;
+    }
+
+    if (filterLower) {
+      const titleHit = (m.title || '').toLowerCase().includes(filterLower);
+      const matchingSegs = titleHit
+        ? vidSegments
+        : vidSegments.filter(([, text]) => text.toLowerCase().includes(filterLower));
+      if (!titleHit && matchingSegs.length === 0) continue;
+      entries.push({ vid, meta: m, ts, segments: matchingSegs });
+    } else {
+      entries.push({ vid, meta: m, ts, segments: vidSegments });
+    }
+  }
+
+  if (currentSort === 'newest') {
+    entries.sort((a, b) => b.ts - a.ts);
+  } else if (currentSort === 'oldest') {
+    entries.sort((a, b) => a.ts - b.ts);
+  } else if (currentSort === 'mentions') {
+    entries.sort((a, b) => b.segments.length - a.segments.length || b.ts - a.ts);
+  }
+
+  return entries;
+}
+
+function updateStats(entries) {
+  const wordRegex = new RegExp(escapeRegExp(currentWord), 'ig');
+  let totalMentions = 0;
+  for (const e of entries) {
+    for (const [, text] of e.segments) {
+      totalMentions += (text.match(wordRegex) || []).length;
+    }
+  }
+  const videoCount = entries.length;
+  const isFiltered = isZoomed || Boolean(currentFilter.trim());
+
+  statsMain.replaceChildren();
+  const wordSpan = document.createElement('span');
+  wordSpan.className = 'stats-word';
+  wordSpan.textContent = currentWord;
+
+  const mStrong = document.createElement('strong');
+  mStrong.textContent = totalMentions.toLocaleString();
+
+  const vStrong = document.createElement('strong');
+  vStrong.textContent = videoCount.toLocaleString();
+
+  statsMain.append(
+    wordSpan,
+    mStrong,
+    ` mention${totalMentions !== 1 ? 's' : ''} across `,
+    vStrong,
+    ` video${videoCount !== 1 ? 's' : ''}`
+  );
+
+  if (isFiltered) {
+    const note = document.createElement('span');
+    note.className = 'stats-range-note';
+    note.textContent = isZoomed && currentFilter.trim()
+      ? ' (filtered + range)'
+      : isZoomed
+        ? ' (in selected range)'
+        : ' (filtered)';
+    statsMain.append(note);
+  }
+
+  statsUpdated.textContent = currentUpdatedAt ? `Updated ${formatDate(currentUpdatedAt)}` : '';
+}
+
+function buildVideoRow(entry, highlightRegex) {
+  const { vid, meta, segments } = entry;
+  const row = document.createElement('article');
+  row.className = 'video-row';
+  row.dataset.videoId = vid;
+  row.dataset.uploadDate = String(entry.ts);
+
+  const header = document.createElement('div');
+  header.className = 'video-row-header';
+
+  // Compact 16:9 thumbnail button (plays first hit inline)
+  const thumbBtn = document.createElement('button');
+  thumbBtn.type = 'button';
+  thumbBtn.className = 'thumb-btn';
+  thumbBtn.title = 'Play first mention inline';
+  const img = document.createElement('img');
+  img.src = `https://img.youtube.com/vi/${vid}/mqdefault.jpg`;
+  img.alt = '';
+  img.loading = 'lazy';
+  img.onerror = () => { img.style.display = 'none'; };
+  const playOverlay = document.createElement('span');
+  playOverlay.className = 'thumb-play';
+  playOverlay.textContent = '\u25B6';
+  thumbBtn.append(img, playOverlay);
+  thumbBtn.addEventListener('click', () => {
+    const first = segments[0];
+    if (first) openPlayer(vid, first[0], first[1]);
+  });
+
+  const titleLink = document.createElement('a');
+  titleLink.className = 'video-title';
+  titleLink.href = `https://www.youtube.com/watch?v=${vid}`;
+  titleLink.target = '_blank';
+  titleLink.rel = 'noopener noreferrer';
+  titleLink.title = meta.title;
+  titleLink.textContent = meta.title;
+
+  const metaRight = document.createElement('div');
+  metaRight.className = 'video-meta-right';
+
+  const dateEl = document.createElement('span');
+  dateEl.className = 'upload-date';
+  dateEl.textContent = formatDate(meta.upload_date);
+
+  const badge = document.createElement('span');
+  badge.className = 'mention-badge';
+  badge.textContent = `${segments.length}\u00D7`;
+  badge.title = `${segments.length} mention${segments.length !== 1 ? 's' : ''}`;
+
+  metaRight.append(dateEl, badge);
+  header.append(thumbBtn, titleLink, metaRight);
+
+  // Segments list
+  const segList = document.createElement('div');
+  segList.className = 'segments-list';
+
+  const isExpanded = allExpanded || expandedVideos.has(vid) || segments.length <= INITIAL_SEGMENTS_PER_VIDEO + 1;
+  const shown = isExpanded ? segments : segments.slice(0, INITIAL_SEGMENTS_PER_VIDEO);
+
+  shown.forEach(([startTime, text]) => {
+    const segRow = document.createElement('div');
+    segRow.className = 'segment-row';
+    segRow.dataset.start = String(startTime);
+    if (activePlayback && activePlayback.vid === vid && activePlayback.startTime === Number(startTime)) {
+      segRow.classList.add('playing');
+    }
+
+    const timeSpan = document.createElement('span');
+    timeSpan.className = 'seg-time';
+    timeSpan.textContent = formatTimestamp(startTime);
+
+    const textSpan = document.createElement('span');
+    textSpan.className = 'seg-text';
+    appendHighlightedText(textSpan, text, highlightRegex);
+
+    const t = Math.max(0, Number(startTime) - 3);
+    const extLink = document.createElement('a');
+    extLink.className = 'seg-ext';
+    extLink.href = `https://www.youtube.com/watch?v=${vid}&t=${t}`;
+    extLink.target = '_blank';
+    extLink.rel = 'noopener noreferrer';
+    extLink.title = 'Open timestamp on YouTube';
+    extLink.textContent = '\u2197';
+    extLink.addEventListener('click', e => e.stopPropagation());
+
+    segRow.addEventListener('click', () => openPlayer(vid, startTime, text));
+    segRow.append(timeSpan, textSpan, extLink);
+    segList.append(segRow);
+  });
+
+  row.append(header, segList);
+
+  if (segments.length > INITIAL_SEGMENTS_PER_VIDEO + 1 && !allExpanded) {
+    const remaining = segments.length - INITIAL_SEGMENTS_PER_VIDEO;
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'seg-toggle-btn';
+    toggleBtn.textContent = isExpanded ? 'Show fewer' : `+ ${remaining} more mention${remaining !== 1 ? 's' : ''}`;
+    toggleBtn.addEventListener('click', () => {
+      if (expandedVideos.has(vid)) expandedVideos.delete(vid);
+      else expandedVideos.add(vid);
+      renderResultsList();
+    });
+    row.append(toggleBtn);
+  }
+
+  return row;
+}
+
+function renderResultsList() {
+  const entries = getFilteredSortedEntries();
+  updateStats(entries);
+
+  const highlightRegex = new RegExp(`(${escapeRegExp(currentWord)})`, 'gi');
+  const slice = entries.slice(0, visibleLimit);
+
+  resultsList.replaceChildren();
+  if (entries.length === 0) {
+    const empty = document.createElement('div');
+    empty.style.padding = '16px';
+    empty.style.textAlign = 'center';
+    empty.style.color = 'var(--text-muted)';
+    empty.style.fontSize = '0.84rem';
+    empty.textContent = 'No videos match the current filter / date range.';
+    resultsList.append(empty);
+    visibleCountEl.textContent = '0 videos';
+    loadMoreBar.hidden = true;
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const entry of slice) {
+    fragment.append(buildVideoRow(entry, highlightRegex));
+  }
+  resultsList.append(fragment);
+
+  visibleCountEl.textContent = slice.length < entries.length
+    ? `Showing ${slice.length} of ${entries.length} videos`
+    : `${entries.length} video${entries.length !== 1 ? 's' : ''}`;
+
+  const remaining = entries.length - slice.length;
+  if (remaining > 0) {
+    loadMoreBar.hidden = false;
+    loadMoreBtn.textContent = `Show ${Math.min(PAGE_SIZE, remaining)} more (${remaining} left)`;
+  } else {
+    loadMoreBar.hidden = true;
+  }
+}
+
+/* Chart rendering */
+function getChartColors() {
+  const style = getComputedStyle(document.body);
+  const isDark = document.body.classList.contains('dark');
+  return {
+    bar: isDark ? 'rgba(129, 140, 248, 0.88)' : 'rgba(79, 70, 229, 0.85)',
+    barHover: isDark ? 'rgba(165, 180, 252, 1)' : 'rgba(67, 56, 202, 1)',
+    text: style.getPropertyValue('--text-muted').trim(),
+    grid: isDark ? 'rgba(55, 62, 71, 0.6)' : 'rgba(229, 231, 235, 0.9)',
+    tooltip: isDark ? 'rgba(22, 27, 34, 0.96)' : 'rgba(17, 24, 39, 0.94)',
+  };
+}
+
+function updateChartColors() {
+  if (!chart) return;
+  const colors = getChartColors();
+  chart.data.datasets[0].backgroundColor = colors.bar;
+  chart.data.datasets[0].borderColor = colors.bar;
+  chart.data.datasets[0].hoverBackgroundColor = colors.barHover;
+  chart.data.datasets[0].hoverBorderColor = colors.barHover;
+  chart.options.plugins.tooltip.backgroundColor = colors.tooltip;
+  chart.options.scales.x.ticks.color = colors.text;
+  chart.options.scales.x.border.color = colors.grid;
+  chart.options.scales.y.ticks.color = colors.text;
+  chart.options.scales.y.grid.color = colors.grid;
+  chart.options.scales.y.border.color = colors.grid;
+  chart.update();
+}
+
+function jumpToVideos(videoIds) {
+  if (!videoIds || videoIds.length === 0) return;
+  const entries = getFilteredSortedEntries();
+  const targetIdx = entries.findIndex(e => videoIds.includes(e.vid));
+  if (targetIdx >= visibleLimit) {
+    visibleLimit = targetIdx + 10;
+    renderResultsList();
+  }
+  const firstEl = qs(`.video-row[data-video-id="${videoIds[0]}"]`, resultsList);
+  if (firstEl) {
+    firstEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  videoIds.forEach(id => {
+    const el = qs(`.video-row[data-video-id="${id}"]`, resultsList);
+    if (el) {
+      el.classList.add('highlight');
+      setTimeout(() => el.classList.remove('highlight'), 2200);
+    }
+  });
+}
+
+function onChartRangeChanged() {
   if (!chart) return;
   const xScale = chart.scales.x;
-  const visMin = xScale.min;
-  const visMax = xScale.max;
-  resultsContainer.querySelectorAll('.video-container').forEach(card => {
-    const date = Number(card.getAttribute('data-upload-date'));
-    if (!date) return;
-    card.style.display = (date >= visMin && date <= visMax) ? '' : 'none';
-  });
-  updateResultsScroll();
+  activeRangeMin = xScale.min;
+  activeRangeMax = xScale.max;
+  const fullMin = chartGlobalMin ? chartGlobalMin.getTime() : 0;
+  const fullMax = chartGlobalMax ? chartGlobalMax.getTime() : 0;
+  isZoomed = (activeRangeMin > fullMin + 86400000) || (activeRangeMax < fullMax - 86400000);
+  resetZoomBtn.hidden = !isZoomed;
+  visibleLimit = PAGE_SIZE;
+  renderResultsList();
 }
 
-// Suggestion scroll buttons
-const suggestionsContainer = qs('#suggestions');
-const sugScrollLeft = qs('.suggestions-scroll.left');
-const sugScrollRight = qs('.suggestions-scroll.right');
-const updateSuggestionsScroll = setupScrollButtons(suggestionsContainer, sugScrollLeft, sugScrollRight, 200);
+function resetZoom() {
+  if (!chart) return;
+  chart.resetZoom();
+  activeRangeMin = null;
+  activeRangeMax = null;
+  isZoomed = false;
+  resetZoomBtn.hidden = true;
+  rangeBtns.forEach(b => b.classList.toggle('active', b.dataset.range === 'all'));
+  visibleLimit = PAGE_SIZE;
+  renderResultsList();
+}
 
-function clearResults() {
-  Array.from(resultsContainer.childNodes).forEach(n => {
-    if (n.id === 'template-video-container') return;
-    n.remove();
-  });
+function setChartRange(range) {
+  if (!chart || !chartGlobalMax) return;
+  rangeBtns.forEach(b => b.classList.toggle('active', b.dataset.range === range));
+  if (range === 'all') {
+    resetZoom();
+    return;
+  }
+  const max = new Date(chartGlobalMax);
+  const min = new Date(chartGlobalMax);
+  if (range === '3m') min.setMonth(min.getMonth() - 3);
+  else if (range === '6m') min.setMonth(min.getMonth() - 6);
+  else if (range === '1y') min.setFullYear(min.getFullYear() - 1);
+  chart.zoomScale('x', { min: min.getTime(), max: max.getTime() });
+  onChartRangeChanged();
+}
+
+function renderChart(word, segments, meta, dateRange) {
   if (chart) {
     chart.destroy();
     chart = null;
     hoverDateX = null;
   }
-  updateResultsScroll();
-}
 
-function renderStats(word, totalMentions, videoCount, updatedAt) {
-  const statsMain = qs('#stats-main');
-  const statsUpdated = qs('#stats-updated');
-  statsMain.replaceChildren();
-
-  const wordSpan = document.createElement('span');
-  wordSpan.className = 'stats-word';
-  wordSpan.textContent = word;
-
-  const mentionsStrong = document.createElement('strong');
-  mentionsStrong.textContent = String(totalMentions);
-
-  const videosStrong = document.createElement('strong');
-  videosStrong.textContent = String(videoCount);
-
-  statsMain.append(
-    wordSpan,
-    ' ',
-    mentionsStrong,
-    ` mention${totalMentions !== 1 ? 's' : ''} across `,
-    videosStrong,
-    ` video${videoCount !== 1 ? 's' : ''}`
-  );
-  statsUpdated.textContent = updatedAt ? `Updated ${formatDate(updatedAt)}` : '';
-  qs('#search-stats').classList.add('visible');
-}
-
-function renderHighlightedSegment(aNode, startTime, text, highlightRegex) {
-  aNode.replaceChildren();
-  aNode.append(document.createTextNode(`${startTime}: `));
-  const parts = text.split(highlightRegex);
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    if (!part) continue;
-    if (i % 2 === 1) {
-      const mark = document.createElement('mark');
-      mark.textContent = part;
-      aNode.append(mark);
-    } else {
-      aNode.append(document.createTextNode(part));
-    }
-  }
-}
-
-function handleResponse(parsed) {
-  spinner.classList.remove('active');
-  const { word, segments, meta, dateRange, updatedAt } = parsed || {};
-  const videoCount = segments ? Object.keys(segments).length : 0;
-
-  if (!word || videoCount === 0) {
-    clearResults();
-    let info = `No results for "${qs('input').value}". `;
-    info += `Common words and swears (decided by YT) are excluded. `;
-    info += `Try a different spelling (e.g. squeaks instead of squeex).`;
-    qs('#info-message').textContent = info;
-    qs('#search-stats').classList.remove('visible');
-    return;
-  }
-
-  currentWord = word;
-  const wordRegex = new RegExp(escapeRegExp(word), 'ig');
-  const highlightRegex = new RegExp(`(${escapeRegExp(word)})`, 'gi');
-
-  // Show when data was last updated
-  const totalMentions = Object.values(segments).reduce((acc, vidSegments) => {
-    return acc + vidSegments.reduce((acc2, [, text]) => {
-      return acc2 + (text.match(wordRegex) || []).length;
-    }, 0);
-  }, 0);
-  qs('#info-message').textContent = '';
-  renderStats(word, totalMentions, videoCount, updatedAt);
-
-  // Empty out previous cards & chart
-  clearResults();
-  rangeBtns.forEach(b => b.classList.toggle('active', b.dataset.range === 'all'));
-
-  // Sort segments by date (oldest first, left to right)
-  const segmentEntries = Object.entries(segments).filter(([id]) => Boolean(meta && meta[id]));
-  segmentEntries.sort((a, b) => {
-    const aDate = new Date(meta[a[0]].upload_date);
-    const bDate = new Date(meta[b[0]].upload_date);
-    return aDate.getTime() - bDate.getTime();
-  });
-
-  const fragment = document.createDocumentFragment();
-  segmentEntries.forEach(([id, vidSegments]) => {
-    const vidContainer = vidContainerTemplate.cloneNode(true);
-    vidContainer.removeAttribute('id');
-
-    const { upload_date, title } = meta[id];
-
-    // Add video ID and date for chart click navigation and filtering
-    vidContainer.setAttribute('data-video-id', id);
-    vidContainer.setAttribute('data-upload-date', new Date(upload_date).getTime());
-
-    // Thumbnail
-    const thumbLink = qs('.video-thumbnail', vidContainer);
-    const thumbImg = qs('.video-thumbnail img', vidContainer);
-    thumbLink.setAttribute('href', `https://youtube.com/watch?v=${id}`);
-    thumbImg.setAttribute('src', `https://img.youtube.com/vi/${id}/mqdefault.jpg`);
-    thumbImg.setAttribute('alt', title);
-    thumbImg.onerror = () => { thumbImg.style.display = 'none'; };
-
-    const titleNode = qs('.video-title', vidContainer);
-    const uploadNode = qs('.upload-date', vidContainer);
-    const mentionNode = qs('.mention-count', vidContainer);
-    titleNode.textContent = title;
-    titleNode.setAttribute('title', title);
-    titleNode.setAttribute('href', `https://youtube.com/watch?v=${id}`);
-    uploadNode.textContent = formatDate(upload_date);
-    const count = vidSegments.length;
-    mentionNode.textContent = `${count} mention${count !== 1 ? 's' : ''}`;
-
-    const segsContainer = qs('.segments-container', vidContainer);
-    vidSegments.forEach(segment => {
-      const segNode = segmentTemplate.cloneNode(true);
-      segNode.removeAttribute('id');
-      const aNode = qs('a', segNode);
-      const [startTime, text] = segment;
-      const t = Math.max(0, Number(startTime) - 3);
-
-      aNode.setAttribute('href', `https://youtube.com/watch?v=${id}&t=${t}`);
-      renderHighlightedSegment(aNode, startTime, text, highlightRegex);
-      segsContainer.append(segNode);
-    });
-
-    fragment.append(vidContainer);
-  });
-  resultsContainer.append(fragment);
-
-  requestAnimationFrame(() => {
-    resultsContainer.scrollLeft = resultsContainer.scrollWidth;
-    updateResultsScroll();
-  });
-
-  // Compute global date range (prefer server-provided dateRange, fall back to meta)
   let globalMin, globalMax;
   if (Array.isArray(dateRange) && dateRange.length === 2) {
     globalMin = new Date(dateRange[0]);
@@ -268,30 +575,23 @@ function handleResponse(parsed) {
     globalMin = new Date(Math.min(...allDates));
     globalMax = new Date(Math.max(...allDates));
   }
-  // Add a small buffer so edge bars aren't clipped
   globalMin.setDate(globalMin.getDate() - 7);
   globalMax.setDate(globalMax.getDate() + 7);
   chartGlobalMin = globalMin;
   chartGlobalMax = globalMax;
 
-  // Aggregate mentions by upload date
   const chartData = {};
-  segmentEntries.forEach(([id, vidSegments]) => {
-    const { upload_date } = meta[id];
-    const date = new Date(upload_date);
-    const key = date.toISOString().slice(0, 10); // YYYY-MM-DD
-    if (!chartData[key]) {
-      chartData[key] = { count: 0, date, ids: [] };
-    }
+  for (const [vid, vidSegments] of Object.entries(segments)) {
+    const m = meta[vid];
+    if (!m) continue;
+    const date = new Date(m.upload_date);
+    const key = date.toISOString().slice(0, 10);
+    if (!chartData[key]) chartData[key] = { count: 0, date, ids: [] };
     chartData[key].count += vidSegments.length;
-    chartData[key].ids.push(id);
-  });
+    chartData[key].ids.push(vid);
+  }
 
-  // Build {x, y} data sorted by date
-  const sortedEntries = Object.entries(chartData).sort((a, b) => {
-    return a[1].date.getTime() - b[1].date.getTime();
-  });
-
+  const sortedEntries = Object.entries(chartData).sort((a, b) => a[1].date.getTime() - b[1].date.getTime());
   const data = sortedEntries.map(([, { count, date }]) => ({ x: date, y: count }));
   chartVideoIds = sortedEntries.map(([, { ids }]) => ids);
 
@@ -304,73 +604,60 @@ function handleResponse(parsed) {
         label: `Mentions of '${word}'`,
         data,
         backgroundColor: colors.bar,
+        borderColor: colors.bar,
+        borderWidth: 1.5,
         hoverBackgroundColor: colors.barHover,
-        borderRadius: 2,
+        hoverBorderColor: colors.barHover,
+        borderRadius: 1,
         borderSkipped: false,
+        barThickness: 4,
         minBarLength: 4,
-        barPercentage: 0.9,
-        categoryPercentage: 0.9,
-      }]
+      }],
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      interaction: {
-        mode: 'nearest',
-        intersect: true
-      },
+      animation: { duration: 180 },
+      interaction: { mode: 'nearest', intersect: true },
       onHover: (event, elements) => {
         event.native.target.style.cursor = elements.length ? 'pointer' : 'default';
       },
       onClick: (event, elements) => {
         if (elements.length > 0) {
-          const dataIndex = elements[0].index;
-          const videoIds = chartVideoIds[dataIndex];
-          if (videoIds && videoIds.length > 0) {
-            const firstId = videoIds[0];
-            const target = qs(`.video-container[data-video-id="${firstId}"]`);
-            if (target) {
-              // Scroll the horizontal container to show the card
-              const containerRect = resultsContainer.getBoundingClientRect();
-              const targetRect = target.getBoundingClientRect();
-              const scrollOffset = targetRect.left - containerRect.left - (containerRect.width / 2 - targetRect.width / 2);
-              resultsContainer.scrollBy({ left: scrollOffset, behavior: 'smooth' });
-              // Also scroll the page to the results area
-              qs('#results-wrapper').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-              videoIds.forEach(id => {
-                const card = qs(`.video-container[data-video-id="${id}"]`);
-                if (card) {
-                  card.classList.add('highlight');
-                  setTimeout(() => card.classList.remove('highlight'), 2500);
-                }
-              });
-            }
-          }
+          jumpToVideos(chartVideoIds[elements[0].index]);
         }
       },
       plugins: {
         legend: { display: false },
         zoom: {
           zoom: {
-            drag: { enabled: true, backgroundColor: 'rgba(90, 103, 216, 0.15)', borderColor: 'rgba(90, 103, 216, 0.4)', borderWidth: 1 },
+            drag: {
+              enabled: true,
+              backgroundColor: 'rgba(79, 70, 229, 0.14)',
+              borderColor: 'rgba(79, 70, 229, 0.45)',
+              borderWidth: 1,
+            },
             mode: 'x',
-            onZoomComplete: () => { updateRangeButtons(); filterVideosByChartRange(); }
+            onZoomComplete: () => {
+              rangeBtns.forEach(b => b.classList.remove('active'));
+              onChartRangeChanged();
+            },
           },
           limits: {
-            x: { min: globalMin.getTime(), max: globalMax.getTime() }
-          }
+            x: { min: globalMin.getTime(), max: globalMax.getTime() },
+          },
         },
         tooltip: {
           backgroundColor: colors.tooltip,
-          titleFont: { size: 13, weight: '600' },
-          bodyFont: { size: 12 },
-          padding: 12,
-          cornerRadius: 8,
+          titleFont: { size: 12, weight: '600' },
+          bodyFont: { size: 11 },
+          padding: 8,
+          cornerRadius: 4,
           displayColors: false,
           callbacks: {
-            label: (item) => `${item.raw.y} mention${item.raw.y !== 1 ? 's' : ''} — click to jump`
-          }
-        }
+            label: item => `${item.raw.y} mention${item.raw.y !== 1 ? 's' : ''} — click to jump`,
+          },
+        },
       },
       scales: {
         x: {
@@ -379,28 +666,24 @@ function handleResponse(parsed) {
           max: globalMax,
           time: {
             unit: 'month',
-            displayFormats: {
-              month: 'MMM yyyy'
-            },
-            tooltipFormat: 'MMM d, yyyy'
+            displayFormats: { month: 'MMM yyyy' },
+            tooltipFormat: 'MMM d, yyyy',
           },
           offset: true,
           grid: { display: false },
           ticks: {
             maxRotation: 0,
             color: colors.text,
-            font: { size: 10 },
+            font: { size: 10, family: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
             callback(value) {
-              const d = new Date(value);
-              return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-            }
+              return new Date(value).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+            },
           },
           afterBuildTicks(axis) {
             const min = axis.min;
             const max = axis.max;
             const range = max - min;
             const ticks = [{ value: min }];
-            // Add Jan 1 of each year, skip if too close to min/max
             const minBuffer = range * 0.08;
             const startYear = new Date(min).getFullYear() + 1;
             const endYear = new Date(max).getFullYear();
@@ -413,96 +696,100 @@ function handleResponse(parsed) {
             ticks.push({ value: max });
             axis.ticks = ticks;
           },
-          border: { display: true, color: colors.grid }
+          border: { display: true, color: colors.grid },
         },
         y: {
           beginAtZero: true,
-          grid: {
-            color: colors.grid,
-            drawBorder: false
-          },
+          grid: { color: colors.grid, drawBorder: false },
           ticks: {
             color: colors.text,
-            font: { size: 11 },
-            padding: 8
+            font: { size: 10, family: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+            padding: 6,
+            maxTicksLimit: 3,
           },
-          afterBuildTicks(axis) {
-            const max = axis.max;
-            axis.ticks = [{ value: max }];
-          },
-          border: { display: true, color: colors.grid }
-        }
-      }
-    }
+          border: { display: false, color: colors.grid },
+        },
+      },
+    },
   });
 }
 
-/* Utils */
-function qs (q,r=document) { return r.querySelector(q);    }
-function qsa(q,r=document) { return r.querySelectorAll(q); }
+/* Response & Search flow */
+function handleResponse(parsed) {
+  spinner.classList.remove('active');
+  searchContainer.classList.remove('loading');
 
-function getChartColors() {
-  const style = getComputedStyle(document.body);
-  const isDark = document.body.classList.contains('dark');
-  return {
-    bar: isDark ? 'rgba(127, 140, 248, 0.7)' : 'rgba(90, 103, 216, 0.7)',
-    barHover: isDark ? 'rgba(127, 140, 248, 0.9)' : 'rgba(90, 103, 216, 0.9)',
-    text: style.getPropertyValue('--color-text-muted').trim(),
-    grid: isDark ? 'rgba(74, 85, 104, 0.5)' : 'rgba(226, 232, 240, 0.8)',
-    legend: style.getPropertyValue('--color-text-muted').trim(),
-    tooltip: isDark ? 'rgba(26, 32, 44, 0.95)' : 'rgba(45, 55, 72, 0.95)',
-  };
+  const { word, segments, meta, dateRange, updatedAt } = parsed || {};
+  const videoCount = segments ? Object.keys(segments).length : 0;
+
+  if (!word || videoCount === 0) {
+    if (chart) {
+      chart.destroy();
+      chart = null;
+      hoverDateX = null;
+    }
+    chartPanel.hidden = true;
+    resultsSection.hidden = true;
+    infoMessage.hidden = false;
+    infoMessage.textContent = `No results for "${input.value}". Common stopwords and YouTube-censored swears are excluded — try an alternate spelling (e.g. "squeaks" instead of "squeex").`;
+    return;
+  }
+
+  currentWord = word;
+  currentSegments = segments;
+  currentMeta = meta || {};
+  currentUpdatedAt = updatedAt || '';
+  activeRangeMin = null;
+  activeRangeMax = null;
+  isZoomed = false;
+  visibleLimit = PAGE_SIZE;
+  expandedVideos.clear();
+  currentFilter = '';
+  filterInput.value = '';
+  resetZoomBtn.hidden = true;
+  rangeBtns.forEach(b => b.classList.toggle('active', b.dataset.range === 'all'));
+
+  infoMessage.hidden = true;
+  chartPanel.hidden = false;
+  resultsSection.hidden = false;
+
+  renderChart(word, segments, currentMeta, dateRange);
+  renderResultsList();
 }
 
-const formatter = new Intl.DateTimeFormat(undefined);
-function formatDate(date) {
-  date = new Date(date);
-  return formatter.format(date);
+function syncClearBtn() {
+  clearBtn.classList.toggle('visible', input.value.length > 0);
 }
 
-// https://stackoverflow.com/questions/3446170/escape-string-for-use-in-javascript-regex
-function escapeRegExp(string) {
-  return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // $& means the whole matched string
-}
-
-
-/* Main */
-const input = qs('input');
-
-function doSearch(term) {
+function doSearch(term, updateUrl = true) {
   const trimmed = term.trim();
   if (!trimmed) return;
-  if (activeSearchController) {
-    activeSearchController.abort();
-  }
+
+  if (updateUrl) setQueryParam(trimmed);
+  if (activeSearchController) activeSearchController.abort();
   activeSearchController = new AbortController();
-  const { signal } = activeSearchController;
 
   spinner.classList.add('active');
-  qs('#info-message').textContent = '';
+  searchContainer.classList.add('loading');
+  infoMessage.hidden = true;
   input.value = trimmed;
+  syncClearBtn();
 
-  sendRequest(trimmed, signal).then(res => {
-    handleResponse(res);
-  }).catch(err => {
-    if (err && err.name === 'AbortError') return;
-    console.error('Search error:', err);
-    spinner.classList.remove('active');
-    qs('#info-message').textContent = 'Something went wrong. Please try again.';
-  });
+  fetchSearch(trimmed, activeSearchController.signal)
+    .then(handleResponse)
+    .catch(err => {
+      if (err && err.name === 'AbortError') return;
+      console.error('Search error:', err);
+      spinner.classList.remove('active');
+      searchContainer.classList.remove('loading');
+      infoMessage.hidden = false;
+      infoMessage.textContent = 'Something went wrong fetching results. Please try again.';
+    });
 }
 
-input.addEventListener('keyup', e => {
-  if (e.key === 'Enter' || e.keyCode === 13) {
-    setQueryParam(input.value.trim());
-    doSearch(input.value);
-  }
-});
-
-// URL param support
+/* URL params */
 function getQueryParam() {
-  const params = new URLSearchParams(window.location.search);
-  return params.get('q') || '';
+  return new URLSearchParams(window.location.search).get('q') || '';
 }
 
 function setQueryParam(term) {
@@ -511,125 +798,168 @@ function setQueryParam(term) {
   window.history.replaceState(null, '', url);
 }
 
-// Fallback suggestions if suggestions.json isn't available
-const FALLBACK_SUGGESTIONS = [
-  'bazinga', 'minecraft', 'speedrunner', 'fortnite', 'speedrun', 'emoji'
-];
+/* Event wiring */
+input.addEventListener('input', syncClearBtn);
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    doSearch(input.value);
+  }
+});
+
+clearBtn.addEventListener('click', () => {
+  input.value = '';
+  syncClearBtn();
+  input.focus();
+});
+
+randomBtn.addEventListener('click', () => {
+  if (randomPool.length === 0) return;
+  let pick = randomPool[Math.floor(Math.random() * randomPool.length)];
+  if (randomPool.length > 1 && pick === currentWord) {
+    pick = randomPool[(randomPool.indexOf(pick) + 1) % randomPool.length];
+  }
+  doSearch(pick);
+});
+
+shareBtn.addEventListener('click', async () => {
+  const url = window.location.href;
+  try {
+    await navigator.clipboard.writeText(url);
+    const label = qs('.btn-label', shareBtn);
+    shareBtn.classList.add('copied');
+    if (label) label.textContent = 'Copied';
+    setTimeout(() => {
+      shareBtn.classList.remove('copied');
+      if (label) label.textContent = 'Share';
+    }, 1500);
+  } catch {
+    prompt('Copy link:', url);
+  }
+});
+
+resetZoomBtn.addEventListener('click', resetZoom);
+rangeBtns.forEach(btn => btn.addEventListener('click', () => setChartRange(btn.dataset.range)));
+
+sortBtns.forEach(btn => {
+  btn.addEventListener('click', () => {
+    currentSort = btn.dataset.sort;
+    sortBtns.forEach(b => b.classList.toggle('active', b === btn));
+    visibleLimit = PAGE_SIZE;
+    renderResultsList();
+  });
+});
+
+expandAllBtn.addEventListener('click', () => {
+  allExpanded = !allExpanded;
+  expandAllBtn.textContent = allExpanded ? 'Collapse all' : 'Expand all';
+  if (!allExpanded) expandedVideos.clear();
+  renderResultsList();
+});
+
+let filterTimer = null;
+filterInput.addEventListener('input', () => {
+  clearTimeout(filterTimer);
+  filterTimer = setTimeout(() => {
+    currentFilter = filterInput.value;
+    visibleLimit = PAGE_SIZE;
+    renderResultsList();
+  }, 120);
+});
+
+loadMoreBtn.addEventListener('click', () => {
+  visibleLimit += PAGE_SIZE;
+  renderResultsList();
+});
+
+loadAllBtn.addEventListener('click', () => {
+  visibleLimit = Number.MAX_SAFE_INTEGER;
+  renderResultsList();
+});
+
+// Keyboard shortcuts: '/' focuses search, 'Esc' closes player or blurs input
+document.addEventListener('keydown', e => {
+  const tag = document.activeElement ? document.activeElement.tagName : '';
+  if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+    e.preventDefault();
+    input.focus();
+    input.select();
+  } else if (e.key === 'Escape') {
+    if (!playerDock.hidden) {
+      closePlayer();
+    } else if (tag === 'INPUT') {
+      document.activeElement.blur();
+    }
+  }
+});
+
+/* Suggestions & init */
+const FALLBACK_SUGGESTIONS = ['bazinga', 'minecraft', 'speedrunner', 'fortnite', 'speedrun', 'emoji'];
 const FALLBACK_RANDOM = [
   'unironically', 'speedrunning', 'instagram', 'twitchcon',
   'glitched', 'stardew', 'playthrough', 'subathon',
-  'parasocial', 'koopas', 'goated', 'valorant'
+  'parasocial', 'koopas', 'goated', 'valorant',
 ];
 
 function renderAllSuggestions(pills, trending, phrases) {
-  const container = qs('#suggestions');
-  container.replaceChildren();
-  const all = [
-    ...(pills || []),
-    ...(trending || []),
-    ...(phrases || []),
-  ];
-  // Dedupe
-  const unique = [...new Set(all)];
-  // Shuffle
+  suggestionsEl.replaceChildren();
+  const phraseSet = new Set(phrases || []);
+  const unique = [...new Set([...(pills || []), ...(trending || []), ...(phrases || [])])];
+
   for (let i = unique.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [unique[i], unique[j]] = [unique[j], unique[i]];
   }
+
+  const frag = document.createDocumentFragment();
   unique.forEach(w => {
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.textContent = w;
-    btn.addEventListener('click', () => { setQueryParam(w); doSearch(w); });
-    container.append(btn);
+    if (phraseSet.has(w)) btn.classList.add('sug-phrase');
+    btn.addEventListener('click', () => doSearch(w));
+    frag.append(btn);
   });
+  suggestionsEl.append(frag);
   requestAnimationFrame(updateSuggestionsScroll);
 }
 
-function pickRandom(arr) {
-  return arr[Math.floor(Math.random() * arr.length)];
+function initSearch(randomWords) {
+  randomPool = (randomWords && randomWords.length > 0) ? randomWords : FALLBACK_RANDOM;
+  const paramWord = getQueryParam();
+  if (!paramWord || paramWord === 'random') {
+    const initial = randomPool[Math.floor(Math.random() * randomPool.length)];
+    doSearch(initial, false);
+  } else {
+    doSearch(paramWord, false);
+  }
 }
 
-// Load suggestions from generated JSON, fall back to hardcoded
 fetch('suggestions.json?v=' + Date.now())
-  .then(r => r.ok ? r.json() : Promise.reject())
+  .then(r => (r.ok ? r.json() : Promise.reject()))
   .then(data => {
     renderAllSuggestions(data.pills, data.trending, data.phrases);
-    initSearch(data.random);
+    initSearch([...(data.random || []), ...(data.pills || []), ...(data.trending || [])]);
   })
   .catch(() => {
     renderAllSuggestions(FALLBACK_SUGGESTIONS);
     initSearch(FALLBACK_RANDOM);
   });
 
-function initSearch(randomWords) {
-  const paramWord = getQueryParam();
-  if (!paramWord || paramWord === 'random') {
-    doSearch(pickRandom(randomWords));
-  } else {
-    doSearch(paramWord);
-  }
-  input.focus();
-  input.select();
-}
-
-// Theme switcher (system / light / dark)
+/* Theme switcher */
 const themeBtns = qsa('#theme-switcher button');
-
-function updateChartColors() {
-  if (!chart) return;
-  const colors = getChartColors();
-  chart.data.datasets[0].backgroundColor = colors.bar;
-  chart.data.datasets[0].hoverBackgroundColor = colors.barHover;
-  chart.options.plugins.tooltip.backgroundColor = colors.tooltip;
-  chart.options.scales.x.ticks.color = colors.text;
-  chart.options.scales.y.ticks.color = colors.text;
-  chart.options.scales.y.grid.color = colors.grid;
-  chart.update();
-}
-
-// Chart time range buttons
-const rangeBtns = qsa('#chart-range-buttons button');
-
-function updateRangeButtons() {
-  // After a drag-zoom, deactivate "All" and mark none active
-  rangeBtns.forEach(b => b.classList.remove('active'));
-}
-
-function setChartRange(range) {
-  if (!chart || !chartGlobalMax) return;
-  rangeBtns.forEach(b => b.classList.toggle('active', b.dataset.range === range));
-  if (range === 'all') {
-    chart.resetZoom();
-    filterVideosByChartRange();
-    return;
-  }
-  const max = new Date(chartGlobalMax);
-  const min = new Date(chartGlobalMax);
-  if (range === '3m') min.setMonth(min.getMonth() - 3);
-  else if (range === '6m') min.setMonth(min.getMonth() - 6);
-  else if (range === '1y') min.setFullYear(min.getFullYear() - 1);
-  chart.zoomScale('x', { min: min.getTime(), max: max.getTime() });
-  filterVideosByChartRange();
-}
-
-rangeBtns.forEach(btn => {
-  btn.addEventListener('click', () => setChartRange(btn.dataset.range));
-});
 
 function applyTheme(mode) {
   localStorage.setItem('theme', mode);
   themeBtns.forEach(b => b.classList.toggle('active', b.dataset.theme === mode));
   if (mode === 'system') {
-    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    document.body.classList.toggle('dark', prefersDark);
+    document.body.classList.toggle('dark', window.matchMedia('(prefers-color-scheme: dark)').matches);
   } else {
     document.body.classList.toggle('dark', mode === 'dark');
   }
   updateChartColors();
 }
-themeBtns.forEach(btn => {
-  btn.addEventListener('click', () => applyTheme(btn.dataset.theme));
-});
+
+themeBtns.forEach(btn => btn.addEventListener('click', () => applyTheme(btn.dataset.theme)));
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (localStorage.getItem('theme') === 'system') applyTheme('system');
 });

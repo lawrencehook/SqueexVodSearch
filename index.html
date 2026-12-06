@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,67 +12,128 @@
 	<script defer src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
 	<script defer src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
 	<script defer src="main.js"></script>
-
-
 </head>
 <body>
 
 	<header id="site-header">
-		<h1>Squeex VOD Search</h1>
-		<div id="search-container">
-			<input type="text" placeholder="Search for a word or phrase...">
-			<div id="loading-spinner"></div>
-		</div>
-		<div id="theme-switcher">
-			<button data-theme="system" class="active" aria-label="System theme">&#9684;</button>
-			<button data-theme="light" aria-label="Light theme">&#9788;</button>
-			<button data-theme="dark" aria-label="Dark theme">&#9790;</button>
-		</div>
-	</header>
+		<div class="header-inner">
+			<a id="brand" href="?" title="Squeex VOD Search">Squeex VOD Search</a>
 
-	<div id="suggestions-wrapper">
-		<button class="scroll-btn suggestions-scroll left" aria-label="Scroll left">&#8249;</button>
-		<div id="suggestions"></div>
-		<button class="scroll-btn suggestions-scroll right" aria-label="Scroll right">&#8250;</button>
-	</div>
+			<div id="search-container">
+				<svg class="search-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+					<path fill="currentColor" d="M11.5 7a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0Zm-.82 4.74a6 6 0 1 1 1.06-1.06l3.04 3.04a.75.75 0 1 1-1.06 1.06l-3.04-3.04Z"/>
+				</svg>
+				<input id="search-input" type="text" placeholder="Search word or phrase..." autocomplete="off" spellcheck="false">
+				<button id="clear-btn" type="button" aria-label="Clear search" title="Clear">&times;</button>
+				<kbd id="search-kbd" title="Press / to search">/</kbd>
+				<div id="loading-spinner" aria-label="Loading"></div>
+			</div>
 
-	<div id="info-message"></div>
-	<div id="search-stats">
-		<span id="stats-main"></span>
-		<span id="stats-updated"></span>
-	</div>
+			<div id="header-actions">
+				<button id="random-btn" class="icon-btn" type="button" title="Random search">
+					<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+						<path fill="currentColor" d="M11.78 2.22a.75.75 0 0 1 1.06 0l2 2a.75.75 0 0 1 0 1.06l-2 2a.75.75 0 1 1-1.06-1.06l.72-.72H11a3.25 3.25 0 0 0-2.66 1.38L6.1 10.04A4.75 4.75 0 0 1 2.22 12H1.25a.75.75 0 0 1 0-1.5h.97a3.25 3.25 0 0 0 2.66-1.38l2.24-3.16A4.75 4.75 0 0 1 11 4h1.5l-.72-.72a.75.75 0 0 1 0-1.06Zm1.06 7.5a.75.75 0 0 0-1.06 1.06l.72.72H11a3.25 3.25 0 0 1-2.25-.9l-.86 1.21A4.75 4.75 0 0 0 11 13h1.5l-.72.72a.75.75 0 1 0 1.06 1.06l2-2a.75.75 0 0 0 0-1.06l-2-2ZM2.22 4H1.25a.75.75 0 0 0 0 1.5h.97c.88 0 1.7.36 2.3.96l.87-1.22A4.73 4.73 0 0 0 2.22 4Z"/>
+					</svg>
+					<span class="btn-label">Random</span>
+				</button>
 
-	<div id="chart-wrapper">
-		<div id="chart-range-buttons">
-			<button data-range="3m">3M</button>
-			<button data-range="6m">6M</button>
-			<button data-range="1y">1Y</button>
-			<button data-range="all" class="active">All</button>
-		</div>
-		<div id="canvas-container">
-			<canvas id="barchart"></canvas>
-		</div>
-	</div>
+				<button id="share-btn" class="icon-btn" type="button" title="Copy shareable link">
+					<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+						<path fill="currentColor" d="M7.775 3.275a.75.75 0 0 0 1.06 1.06l1.25-1.25a2 2 0 1 1 2.83 2.83l-2.5 2.5a2 2 0 0 1-2.83 0 .75.75 0 0 0-1.06 1.06 3.5 3.5 0 0 0 4.95 0l2.5-2.5a3.5 3.5 0 0 0-4.95-4.95l-1.25 1.25Zm-4.69 9.64a2 2 0 0 1 0-2.83l2.5-2.5a2 2 0 0 1 2.83 0 .75.75 0 0 0 1.06-1.06 3.5 3.5 0 0 0-4.95 0l-2.5 2.5a3.5 3.5 0 0 0 4.95 4.95l1.25-1.25a.75.75 0 0 0-1.06-1.06l-1.25 1.25a2 2 0 0 1-2.83 0Z"/>
+					</svg>
+					<span class="btn-label">Share</span>
+				</button>
 
-	<div id="results-wrapper">
-		<button class="scroll-btn results-scroll left" aria-label="Scroll left">&#8249;</button>
-		<div id="results-container">
-			<div id="template-video-container" class="video-container">
-				<a class="video-thumbnail" href="" target="_blank" rel="noopener noreferrer">
-					<img src="" alt="" loading="lazy">
-				</a>
-				<a class="video-title" href="" target="_blank" rel="noopener noreferrer"></a>
-				<div class="video-meta">
-					<span class="upload-date"></span>
-					<span class="mention-count"></span>
-				</div>
-				<div class="segments-container">
-					<p id="segment-template" class="segment-link"><a href="" target="_blank" rel="noopener noreferrer"></a></p>
+				<div id="theme-switcher" role="group" aria-label="Theme">
+					<button data-theme="system" class="active" type="button" title="System theme" aria-label="System theme">
+						<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-5a5 5 0 0 1 0 10V3Z"/></svg>
+					</button>
+					<button data-theme="light" type="button" title="Light theme" aria-label="Light theme">
+						<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M8 12a4 4 0 1 1 0-8 4 4 0 0 1 0 8Zm0-1.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm5.657-8.157a.75.75 0 0 1 0 1.061l-1.061 1.06a.75.75 0 0 1-1.06-1.06l1.06-1.06a.75.75 0 0 1 1.06 0Zm-9.193 9.193a.75.75 0 0 1 0 1.06l-1.06 1.061a.75.75 0 1 1-1.061-1.06l1.06-1.061a.75.75 0 0 1 1.061 0ZM8 0a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0V.75A.75.75 0 0 1 8 0ZM3 8a.75.75 0 0 1-.75.75H.75a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 3 8Zm13 0a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 16 8Zm-8 5a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 8 13Zm4.596-1.464a.75.75 0 0 1 1.06 0l1.061 1.06a.75.75 0 1 1-1.06 1.061l-1.061-1.06a.75.75 0 0 1 0-1.061ZM2.343 2.343a.75.75 0 0 1 1.061 0l1.06 1.061a.75.75 0 0 1-1.06 1.06l-1.06-1.06a.75.75 0 0 1 0-1.06Z"/></svg>
+					</button>
+					<button data-theme="dark" type="button" title="Dark theme" aria-label="Dark theme">
+						<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M9.598 1.591a.749.749 0 0 1 .785-.175 7.001 7.001 0 1 1-8.967 8.967.75.75 0 0 1 .961-.96 5.5 5.5 0 0 0 7.046-7.046.75.75 0 0 1 .175-.786Zm1.616 1.945a7 7 0 0 1-7.678 7.678 5.499 5.499 0 1 0 7.678-7.678Z"/></svg>
+					</button>
 				</div>
 			</div>
 		</div>
-		<button class="scroll-btn results-scroll right" aria-label="Scroll right">&#8250;</button>
-	</div>
+	</header>
+
+	<main id="main-content">
+		<div id="suggestions-bar">
+			<button class="sug-scroll left" type="button" aria-label="Scroll suggestions left">&#8249;</button>
+			<div id="suggestions"></div>
+			<button class="sug-scroll right" type="button" aria-label="Scroll suggestions right">&#8250;</button>
+		</div>
+
+		<section id="chart-panel">
+			<div id="chart-header">
+				<div id="search-stats">
+					<span id="stats-main"></span>
+					<span id="stats-updated"></span>
+				</div>
+				<div id="chart-controls">
+					<button id="reset-zoom-btn" type="button" hidden>Reset zoom</button>
+					<div id="chart-range-buttons" role="group" aria-label="Time range">
+						<button data-range="3m" type="button">3M</button>
+						<button data-range="6m" type="button">6M</button>
+						<button data-range="1y" type="button">1Y</button>
+						<button data-range="all" type="button" class="active">All</button>
+					</div>
+				</div>
+			</div>
+			<div id="canvas-container">
+				<canvas id="barchart"></canvas>
+			</div>
+			<div id="chart-hint">Drag chart to zoom &middot; click a bar to jump &middot; double-click to reset</div>
+		</section>
+
+		<div id="info-message" hidden></div>
+
+		<section id="player-dock" hidden>
+			<div id="player-frame-wrap">
+				<iframe id="player-iframe" title="YouTube video player" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+			</div>
+			<div id="player-meta">
+				<div id="player-top">
+					<div id="player-title-wrap">
+						<a id="player-title" href="" target="_blank" rel="noopener noreferrer"></a>
+						<span id="player-date"></span>
+					</div>
+					<div id="player-actions">
+						<a id="player-ext-link" href="" target="_blank" rel="noopener noreferrer" title="Open on YouTube">YouTube &#8599;</a>
+						<button id="player-close-btn" type="button" aria-label="Close player" title="Close (Esc)">&times;</button>
+					</div>
+				</div>
+				<div id="player-caption"></div>
+				<div id="player-timestamps"></div>
+			</div>
+		</section>
+
+		<section id="results-section" hidden>
+			<div id="results-toolbar">
+				<div id="toolbar-left">
+					<span id="visible-count"></span>
+					<input id="filter-input" type="text" placeholder="Filter titles or captions..." autocomplete="off" spellcheck="false">
+				</div>
+				<div id="toolbar-right">
+					<button id="expand-all-btn" type="button">Expand all</button>
+					<div id="sort-buttons" role="group" aria-label="Sort results">
+						<button data-sort="newest" type="button" class="active">Newest</button>
+						<button data-sort="oldest" type="button">Oldest</button>
+						<button data-sort="mentions" type="button">Most mentions</button>
+					</div>
+				</div>
+			</div>
+
+			<div id="results-list"></div>
+
+			<div id="load-more-bar" hidden>
+				<button id="load-more-btn" type="button"></button>
+				<button id="load-all-btn" type="button">Show all</button>
+			</div>
+		</section>
+	</main>
 
 </body>
 </html>
