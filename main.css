@@ -528,14 +528,6 @@ body.dark .segments-container mark {
 	}
 
 	#site-header {
-		padding: 10px 16px;
-	}
-
-	h1 {
-		font-size: 0.95rem;
-	}
-
-	#site-header {
 		padding: 10px 12px;
 		gap: 10px;
 	}

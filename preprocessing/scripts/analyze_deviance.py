@@ -15,28 +15,73 @@ Usage:
 
 import json
 import math
+import sqlite3
 import urllib.request
 import os
+import re
 from collections import Counter
+from datetime import datetime
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, '..', '..'))
 
 # ---------------------------------------------------------------------------
-# 1. Load Squeex word_map from the final data
+# 1. Load Squeex corpus directly from SQLite (fallback to legacy JSON if absent)
 # ---------------------------------------------------------------------------
+DB_PATH = os.path.join(REPO_ROOT, 'app', 'data', 'squeex.db')
 DATA_PATH = os.path.join(REPO_ROOT, 'app', 'data', 'squeex.json')
+FULL_PATH = os.path.join(REPO_ROOT, 'app', 'data', 'squeex_full.json')
 
-with open(DATA_PATH) as f:
-    data = json.load(f)
-
-word_map = data['word_map']
-
-# Count total mentions per word (sum of segment appearances across all videos)
 squeex_counts = Counter()
-for word, vids in word_map.items():
-    for vid, seg_indexes in vids.items():
-        squeex_counts[word] += len(seg_indexes)
+vid_dates = {}
+old_counts = Counter()
+new_counts = Counter()
+bigram_counts = Counter()
+
+if os.path.exists(DB_PATH):
+    print(f"Loading Squeex corpus from {DB_PATH} ...")
+    conn = sqlite3.connect(DB_PATH)
+    for vid, upload_date in conn.execute('SELECT vid, upload_date FROM videos'):
+        try:
+            ds = str(upload_date)
+            vid_dates[vid] = datetime(int(ds[:4]), int(ds[4:6]), int(ds[6:8]))
+        except Exception:
+            pass
+
+    sorted_vids = sorted(vid_dates.items(), key=lambda x: x[1])
+    midpoint = len(sorted_vids) // 2
+    old_vids = set(v for v, _ in sorted_vids[:midpoint])
+    new_vids = set(v for v, _ in sorted_vids[midpoint:])
+
+    for word, vid, seg_json in conn.execute('SELECT word, vid, segment_indexes FROM word_map'):
+        cnt = len(json.loads(seg_json))
+        squeex_counts[word] += cnt
+        if vid in old_vids:
+            old_counts[word] += cnt
+        elif vid in new_vids:
+            new_counts[word] += cnt
+
+    for (text,) in conn.execute('SELECT full_text FROM videos'):
+        if not text:
+            continue
+        words = re.findall(r'[a-z]+', text.lower())
+        for i in range(len(words) - 1):
+            a, b = words[i], words[i + 1]
+            if len(a) < 3 or len(b) < 3:
+                continue
+            bigram_counts[f"{a} {b}"] += 1
+
+    conn.close()
+    USING_SQLITE = True
+else:
+    USING_SQLITE = False
+    with open(DATA_PATH) as f:
+        data = json.load(f)
+
+    word_map = data['word_map']
+    for word, vids in word_map.items():
+        for vid, seg_indexes in vids.items():
+            squeex_counts[word] += len(seg_indexes)
 
 squeex_total = sum(squeex_counts.values())
 print(f"Squeex corpus: {len(squeex_counts)} unique words, {squeex_total} total mentions")
@@ -119,28 +164,21 @@ for i, (word, dev, count, sf, ef) in enumerate(results[:80]):
 # ---------------------------------------------------------------------------
 # 5. Phrase analysis (bigrams from full text data)
 # ---------------------------------------------------------------------------
-import re
-from datetime import datetime
+if not USING_SQLITE:
+    try:
+        with open(FULL_PATH) as f:
+            full_data = json.load(f)
 
-FULL_PATH = os.path.join(REPO_ROOT, 'app', 'data', 'squeex_full.json')
-meta = data['meta']
-
-bigram_counts = Counter()
-try:
-    with open(FULL_PATH) as f:
-        full_data = json.load(f)
-
-    for vid, vid_data in full_data.items():
-        text = vid_data.get('text', '')
-        words = re.findall(r'[a-z]+', text.lower())
-        for i in range(len(words) - 1):
-            a, b = words[i], words[i + 1]
-            if len(a) < 3 or len(b) < 3:
-                continue
-            bigram_counts[f"{a} {b}"] += 1
-except Exception as e:
-    print(f"Skipping phrase analysis: {e}")
-    full_data = {}
+        for vid, vid_data in full_data.items():
+            text = vid_data.get('text', '')
+            words = re.findall(r'[a-z]+', text.lower())
+            for i in range(len(words) - 1):
+                a, b = words[i], words[i + 1]
+                if len(a) < 3 or len(b) < 3:
+                    continue
+                bigram_counts[f"{a} {b}"] += 1
+    except Exception as e:
+        print(f"Skipping phrase analysis: {e}")
 
 # Filter bigrams: keep only those where at least one word is "deviant"
 # (i.e., appears in our top results), making phrases Squeex-specific
@@ -208,34 +246,32 @@ if top_phrases:
 # ---------------------------------------------------------------------------
 # 6. Trending analysis — words more common in recent VODs vs older ones
 # ---------------------------------------------------------------------------
-# Split videos into recent half and older half by upload date
-vid_dates = {}
-for vid, m in meta.items():
-    try:
-        d = m['upload_date']
-        if isinstance(d, int):
-            ds = str(d)
-            vid_dates[vid] = datetime(int(ds[:4]), int(ds[4:6]), int(ds[6:8]))
-        else:
-            vid_dates[vid] = datetime.fromisoformat(str(d))
-    except:
-        pass
+if not USING_SQLITE:
+    meta = data['meta']
+    for vid, m in meta.items():
+        try:
+            d = m['upload_date']
+            if isinstance(d, int):
+                ds = str(d)
+                vid_dates[vid] = datetime(int(ds[:4]), int(ds[4:6]), int(ds[6:8]))
+            else:
+                vid_dates[vid] = datetime.fromisoformat(str(d))
+        except Exception:
+            pass
+
+    if vid_dates:
+        sorted_vids = sorted(vid_dates.items(), key=lambda x: x[1])
+        midpoint = len(sorted_vids) // 2
+        old_vids = set(v for v, _ in sorted_vids[:midpoint])
+        new_vids = set(v for v, _ in sorted_vids[midpoint:])
+        for word, vids in word_map.items():
+            for vid, seg_indexes in vids.items():
+                if vid in old_vids:
+                    old_counts[word] += len(seg_indexes)
+                elif vid in new_vids:
+                    new_counts[word] += len(seg_indexes)
 
 if vid_dates:
-    sorted_vids = sorted(vid_dates.items(), key=lambda x: x[1])
-    midpoint = len(sorted_vids) // 2
-    old_vids = set(v for v, _ in sorted_vids[:midpoint])
-    new_vids = set(v for v, _ in sorted_vids[midpoint:])
-
-    old_counts = Counter()
-    new_counts = Counter()
-    for word, vids in word_map.items():
-        for vid, seg_indexes in vids.items():
-            if vid in old_vids:
-                old_counts[word] += len(seg_indexes)
-            elif vid in new_vids:
-                new_counts[word] += len(seg_indexes)
-
     old_total = max(sum(old_counts.values()), 1)
     new_total = max(sum(new_counts.values()), 1)
 

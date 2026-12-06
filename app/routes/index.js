@@ -1,26 +1,33 @@
-var express = require('express');
-var router = express.Router();
-var { getWord, getPhrase } = require('../lib/get');
+const express = require('express');
+const router = express.Router();
+const { getWord, getPhrase } = require('../lib/get');
 
+const MAX_QUERY_LEN = 100;
 
 /* GET query */
-router.get('/:query', function(req, res, next) {
+router.get('/:query', function(req, res) {
   const start = Date.now();
-  const { query } = req.params;
+  const query = (req.params.query || '').trim();
 
-  // return res.json(getPhrase(query));
-  const hasSpace = query.trim().includes(' ');
+  if (!query || query.length > MAX_QUERY_LEN) {
+    return res.status(400).json({ error: 'Invalid query length' });
+  }
+
+  const hasSpace = query.includes(' ');
   const results = hasSpace ? getPhrase(query) : getWord(query);
   let numResults = 0;
   let numVideos = 0;
 
-  // log some stats
   if (results.segments) {
-    numVideos = Object.values(results.segments).length;
-    numResults = Object.values(results.segments).flat(1).length;
+    const values = Object.values(results.segments);
+    numVideos = values.length;
+    numResults = values.reduce((acc, segs) => acc + segs.length, 0);
   }
+
   const end = Date.now();
-  logResults(end-start, query, numResults, numVideos);
+  logResults(end - start, query, numResults, numVideos);
+
+  res.set('Cache-Control', 'public, max-age=3600');
   return res.json(results);
 });
 
@@ -32,6 +39,5 @@ function logResults(timeTaken, query, numResults, numVideos) {
   const col4 = `${numVideos} videos`.padStart(15);
   console.log(`${timestamp} | ${col1} | ${col2} | ${col3} | ${col4} |`);
 }
-
 
 module.exports = router;

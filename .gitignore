@@ -1,5 +1,9 @@
 *.vtt*
 *.db
+*.db.bak
+*.db.gz
+*.info.json
+preprocessing/venv/
 .DS_Store
 english_freq_cache.txt
 **/package-lock.json

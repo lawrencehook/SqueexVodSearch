@@ -1,40 +1,15 @@
 // const HOST = 'http://localhost:3003';
 const HOST = 'https://server.lawrencehook.com/SqueexVodSearch';
 
-function sendHTTPRequest(type, url, jsonParams, { token, raw=false }={}) {
-  const request = new Promise((resolve, reject) => {
-    const req = new XMLHttpRequest();
-    req.open(type, url, true);
+let activeSearchController = null;
 
-    if (jsonParams) {
-      req.setRequestHeader('Content-Type', 'application/json');
-      req.send(JSON.stringify(jsonParams));
-    } else {
-      req.send(null);
-    }
-
-    // Successful response
-    req.addEventListener('load', res => {
-      if (raw) {
-        resolve(req);
-      } else {
-        resolve(req.response);
-      }
-    });
-
-    // Error response
-    req.addEventListener('error', res => {
-      reject('HTTP Error');
-    });
-  });
-
-  return request;
-}
-
-function sendRequest(word) {
-  const url = HOST + '/' + word;
-  const request = sendHTTPRequest('GET', url, null);
-  return request;
+async function sendRequest(word, signal) {
+  const url = `${HOST}/${encodeURIComponent(word.trim())}`;
+  const resp = await fetch(url, { signal });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status}`);
+  }
+  return resp.json();
 }
 
 const vidContainerTemplate = qs('#template-video-container');
@@ -46,7 +21,6 @@ const scrollLeftBtn = qs('.results-scroll.left');
 const scrollRightBtn = qs('.results-scroll.right');
 let chart;
 let currentWord = '';
-let chartDays = [];
 let chartVideoIds = []; // Maps bar index to array of video IDs for that date
 let chartGlobalMin = null;
 let chartGlobalMax = null;
@@ -56,12 +30,15 @@ const hoverDatePlugin = {
   id: 'hoverDate',
   afterEvent(chart, args) {
     const event = args.event;
+    const prevX = hoverDateX;
     if (event.type === 'mousemove' && args.inChartArea) {
       hoverDateX = event.x;
     } else if (event.type === 'mouseout') {
       hoverDateX = null;
     }
-    chart.draw();
+    if (hoverDateX !== prevX) {
+      chart.draw();
+    }
   },
   afterDraw(chart) {
     if (hoverDateX === null) return;
@@ -80,6 +57,13 @@ const hoverDatePlugin = {
     ctx.restore();
   }
 };
+
+// Double-click chart to reset zoom (registered once)
+ctx.addEventListener('dblclick', () => {
+  if (!chart) return;
+  chart.resetZoom();
+  setChartRange('all');
+}, true);
 
 // Generic horizontal scroll button setup
 function setupScrollButtons(container, leftBtn, rightBtn, scrollAmount) {
@@ -126,59 +110,104 @@ const sugScrollLeft = qs('.suggestions-scroll.left');
 const sugScrollRight = qs('.suggestions-scroll.right');
 const updateSuggestionsScroll = setupScrollButtons(suggestionsContainer, sugScrollLeft, sugScrollRight, 200);
 
-function handleResponse(res) {
+function clearResults() {
+  Array.from(resultsContainer.childNodes).forEach(n => {
+    if (n.id === 'template-video-container') return;
+    n.remove();
+  });
+  if (chart) {
+    chart.destroy();
+    chart = null;
+    hoverDateX = null;
+  }
+  updateResultsScroll();
+}
+
+function renderStats(word, totalMentions, videoCount, updatedAt) {
+  const statsMain = qs('#stats-main');
+  const statsUpdated = qs('#stats-updated');
+  statsMain.replaceChildren();
+
+  const wordSpan = document.createElement('span');
+  wordSpan.className = 'stats-word';
+  wordSpan.textContent = word;
+
+  const mentionsStrong = document.createElement('strong');
+  mentionsStrong.textContent = String(totalMentions);
+
+  const videosStrong = document.createElement('strong');
+  videosStrong.textContent = String(videoCount);
+
+  statsMain.append(
+    wordSpan,
+    ' ',
+    mentionsStrong,
+    ` mention${totalMentions !== 1 ? 's' : ''} across `,
+    videosStrong,
+    ` video${videoCount !== 1 ? 's' : ''}`
+  );
+  statsUpdated.textContent = updatedAt ? `Updated ${formatDate(updatedAt)}` : '';
+  qs('#search-stats').classList.add('visible');
+}
+
+function renderHighlightedSegment(aNode, startTime, text, highlightRegex) {
+  aNode.replaceChildren();
+  aNode.append(document.createTextNode(`${startTime}: `));
+  const parts = text.split(highlightRegex);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    if (i % 2 === 1) {
+      const mark = document.createElement('mark');
+      mark.textContent = part;
+      aNode.append(mark);
+    } else {
+      aNode.append(document.createTextNode(part));
+    }
+  }
+}
+
+function handleResponse(parsed) {
   spinner.classList.remove('active');
-  let parsed;
-  try {
-    parsed = JSON.parse(res);
-  } catch(error) {
+  const { word, segments, meta, dateRange, updatedAt } = parsed || {};
+  const videoCount = segments ? Object.keys(segments).length : 0;
+
+  if (!word || videoCount === 0) {
+    clearResults();
     let info = `No results for "${qs('input').value}". `;
     info += `Common words and swears (decided by YT) are excluded. `;
-    info += `Queries can only contain dictionary words (try squeaks instead of squeex). `;
-    qs('#info-message').innerText = info;
-    console.log(error);
-    return;
-  }
-  const { word, segments, meta, updatedAt } = parsed;
-
-  if (!word) {
-    let info = `No results for "${qs('input').value}". `;
-    info += `Common words and swears (decided by YT) are excluded.`;
-    qs('#info-message').innerText = info;
+    info += `Try a different spelling (e.g. squeaks instead of squeex).`;
+    qs('#info-message').textContent = info;
     qs('#search-stats').classList.remove('visible');
     return;
   }
 
   currentWord = word;
+  const wordRegex = new RegExp(escapeRegExp(word), 'ig');
+  const highlightRegex = new RegExp(`(${escapeRegExp(word)})`, 'gi');
 
   // Show when data was last updated
   const totalMentions = Object.values(segments).reduce((acc, vidSegments) => {
-    return acc + vidSegments.reduce((acc, [time, text]) => {
-      return acc + (text.match(new RegExp(escapeRegExp(word), 'ig')) || []).length;
-    }, 0)
+    return acc + vidSegments.reduce((acc2, [, text]) => {
+      return acc2 + (text.match(wordRegex) || []).length;
+    }, 0);
   }, 0);
-  qs('#info-message').innerText = '';
-  const statsMain = qs('#stats-main');
-  const statsUpdated = qs('#stats-updated');
-  const videoCount = Object.keys(segments).length;
-  statsMain.innerHTML = `<span class="stats-word">${word}</span> <strong>${totalMentions}</strong> mentions across <strong>${videoCount}</strong> videos`;
-  statsUpdated.textContent = `Updated ${formatDate(updatedAt)}`;
-  qs('#search-stats').classList.add('visible');
+  qs('#info-message').textContent = '';
+  renderStats(word, totalMentions, videoCount, updatedAt);
 
-  // Empty out the results container.
-  Array.from(resultsContainer.childNodes).forEach(n => {
-    if (n.id === 'template-video-container') return;
-    n.remove();
-  })
+  // Empty out previous cards & chart
+  clearResults();
+  rangeBtns.forEach(b => b.classList.toggle('active', b.dataset.range === 'all'));
 
   // Sort segments by date (oldest first, left to right)
-  const segmentEntries = Object.entries(segments);
+  const segmentEntries = Object.entries(segments).filter(([id]) => Boolean(meta && meta[id]));
   segmentEntries.sort((a, b) => {
     const aDate = new Date(meta[a[0]].upload_date);
     const bDate = new Date(meta[b[0]].upload_date);
     return aDate.getTime() - bDate.getTime();
   });
 
+  const fragment = document.createDocumentFragment();
   segmentEntries.forEach(([id, vidSegments]) => {
     const vidContainer = vidContainerTemplate.cloneNode(true);
     vidContainer.removeAttribute('id');
@@ -200,46 +229,45 @@ function handleResponse(res) {
     const titleNode = qs('.video-title', vidContainer);
     const uploadNode = qs('.upload-date', vidContainer);
     const mentionNode = qs('.mention-count', vidContainer);
-    titleNode.innerText = title;
+    titleNode.textContent = title;
     titleNode.setAttribute('title', title);
     titleNode.setAttribute('href', `https://youtube.com/watch?v=${id}`);
-    uploadNode.innerText = formatDate(upload_date);
+    uploadNode.textContent = formatDate(upload_date);
     const count = vidSegments.length;
-    mentionNode.innerText = `${count} mention${count !== 1 ? 's' : ''}`;
+    mentionNode.textContent = `${count} mention${count !== 1 ? 's' : ''}`;
 
     const segsContainer = qs('.segments-container', vidContainer);
     vidSegments.forEach(segment => {
       const segNode = segmentTemplate.cloneNode(true);
       segNode.removeAttribute('id');
       const aNode = qs('a', segNode);
-      const [ startTime, text ] = segment;
+      const [startTime, text] = segment;
       const t = Math.max(0, Number(startTime) - 3);
 
       aNode.setAttribute('href', `https://youtube.com/watch?v=${id}&t=${t}`);
-      // Highlight matching word
-      const highlighted = text.replace(
-        new RegExp(`(${escapeRegExp(currentWord)})`, 'gi'),
-        '<mark>$1</mark>'
-      );
-      aNode.innerHTML = `${startTime}: ${highlighted}`;
+      renderHighlightedSegment(aNode, startTime, text, highlightRegex);
       segsContainer.append(segNode);
     });
 
-    resultsContainer.append(vidContainer);
+    fragment.append(vidContainer);
   });
+  resultsContainer.append(fragment);
 
   requestAnimationFrame(() => {
     resultsContainer.scrollLeft = resultsContainer.scrollWidth;
     updateResultsScroll();
   });
 
-  // Chart - aggregate by video upload date with fixed x-axis range
-  if (chart) { chart.destroy(); hoverDateX = null; }
-
-  // Compute global date range from all videos
-  const allDates = Object.values(meta).map(m => new Date(m.upload_date).getTime());
-  const globalMin = new Date(Math.min(...allDates));
-  const globalMax = new Date(Math.max(...allDates));
+  // Compute global date range (prefer server-provided dateRange, fall back to meta)
+  let globalMin, globalMax;
+  if (Array.isArray(dateRange) && dateRange.length === 2) {
+    globalMin = new Date(dateRange[0]);
+    globalMax = new Date(dateRange[1]);
+  } else {
+    const allDates = Object.values(meta).map(m => new Date(m.upload_date).getTime());
+    globalMin = new Date(Math.min(...allDates));
+    globalMax = new Date(Math.max(...allDates));
+  }
   // Add a small buffer so edge bars aren't clipped
   globalMin.setDate(globalMin.getDate() - 7);
   globalMax.setDate(globalMax.getDate() + 7);
@@ -248,7 +276,7 @@ function handleResponse(res) {
 
   // Aggregate mentions by upload date
   const chartData = {};
-  Object.entries(segments).forEach(([id, vidSegments]) => {
+  segmentEntries.forEach(([id, vidSegments]) => {
     const { upload_date } = meta[id];
     const date = new Date(upload_date);
     const key = date.toISOString().slice(0, 10); // YYYY-MM-DD
@@ -407,12 +435,6 @@ function handleResponse(res) {
       }
     }
   });
-
-  // Double-click chart to reset zoom
-  ctx.addEventListener('dblclick', () => {
-    chart.resetZoom();
-    setChartRange('all');
-  }, true);
 }
 
 /* Utils */
@@ -438,29 +460,6 @@ function formatDate(date) {
   return formatter.format(date);
 }
 
-function dateToDay(date) {
-  date.setHours(0);
-  date.setMinutes(0);
-  date.setMilliseconds(0);
-  return date;
-}
-
-function getDays(start, end) {
-  dateToDay(start);
-  dateToDay(end);
-  if (start.getTime() >= end.getTime()) return [];
-  const list = [start];
-  let nextDay = new Date(start.getTime());
-
-  const ONE_DAY = 24 * 60 * 60 * 1000;
-  while ((nextDay.getTime() + ONE_DAY) <= end) {
-    nextDay = new Date(nextDay.getTime() + ONE_DAY);
-    list.push(nextDay);
-  }
-
-  return list;
-}
-
 // https://stackoverflow.com/questions/3446170/escape-string-for-use-in-javascript-regex
 function escapeRegExp(string) {
   return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // $& means the whole matched string
@@ -471,22 +470,31 @@ function escapeRegExp(string) {
 const input = qs('input');
 
 function doSearch(term) {
-  if (!term.trim()) return;
+  const trimmed = term.trim();
+  if (!trimmed) return;
+  if (activeSearchController) {
+    activeSearchController.abort();
+  }
+  activeSearchController = new AbortController();
+  const { signal } = activeSearchController;
+
   spinner.classList.add('active');
-  qs('#info-message').innerText = '';
-  input.value = term;
-  sendRequest(term).then(res => {
+  qs('#info-message').textContent = '';
+  input.value = trimmed;
+
+  sendRequest(trimmed, signal).then(res => {
     handleResponse(res);
   }).catch(err => {
+    if (err && err.name === 'AbortError') return;
     console.error('Search error:', err);
     spinner.classList.remove('active');
-    qs('#info-message').innerText = 'Something went wrong. Please try again.';
+    qs('#info-message').textContent = 'Something went wrong. Please try again.';
   });
 }
 
 input.addEventListener('keyup', e => {
   if (e.key === 'Enter' || e.keyCode === 13) {
-    setQueryParam(input.value);
+    setQueryParam(input.value.trim());
     doSearch(input.value);
   }
 });
@@ -515,7 +523,7 @@ const FALLBACK_RANDOM = [
 
 function renderAllSuggestions(pills, trending, phrases) {
   const container = qs('#suggestions');
-  container.innerHTML = '';
+  container.replaceChildren();
   const all = [
     ...(pills || []),
     ...(trending || []),
