@@ -24,6 +24,7 @@ const statsUpdated = qs('#stats-updated');
 const resetZoomBtn = qs('#reset-zoom-btn');
 const rangeBtns = qsa('#chart-range-buttons button');
 const ctx = qs('#barchart');
+const chartHint = qs('#chart-hint');
 const infoMessage = qs('#info-message');
 
 const playerDock = qs('#player-dock');
@@ -52,7 +53,8 @@ let currentWord = '';
 let currentSegments = {};
 let currentMeta = {};
 let currentUpdatedAt = '';
-let chartVideoIds = [];
+let chartBuckets = []; // [{ x, y, ids, label }]
+let currentBucketUnit = 'month';
 let chartGlobalMin = null;
 let chartGlobalMax = null;
 let activeRangeMin = null;
@@ -237,6 +239,7 @@ function openPlayer(vid, startTime, captionText) {
   });
 
   syncPlayingRowHighlight();
+  playerDock.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function closePlayer() {
@@ -557,17 +560,107 @@ function updateChartColors() {
   chart.update();
 }
 
+function chooseBucketUnit(minMs, maxMs) {
+  const days = (maxMs - minMs) / 86400000;
+  if (days > 420) return 'month';
+  if (days > 110) return 'week';
+  return 'day';
+}
+
+const monthFormatter = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+
+function buildBuckets(segments, meta, unit) {
+  const map = new Map();
+
+  for (const [vid, vidSegments] of Object.entries(segments)) {
+    const m = meta[vid];
+    if (!m) continue;
+    const d = new Date(m.upload_date);
+    const y = d.getUTCFullYear();
+    const mo = d.getUTCMonth();
+    const day = d.getUTCDate();
+
+    let key, centerMs, label;
+    if (unit === 'month') {
+      key = `${y}-${String(mo + 1).padStart(2, '0')}`;
+      centerMs = Date.UTC(y, mo, 15);
+      label = monthFormatter.format(new Date(Date.UTC(y, mo, 1)));
+    } else if (unit === 'week') {
+      const dow = (d.getUTCDay() + 6) % 7; // Monday = 0
+      const monMs = Date.UTC(y, mo, day - dow);
+      const monDate = new Date(monMs);
+      key = monDate.toISOString().slice(0, 10);
+      centerMs = monMs + 3 * 86400000;
+      label = `Week of ${dateFormatter.format(monDate)}`;
+    } else {
+      const dayMs = Date.UTC(y, mo, day);
+      key = new Date(dayMs).toISOString().slice(0, 10);
+      centerMs = dayMs;
+      label = dateFormatter.format(new Date(dayMs));
+    }
+
+    let b = map.get(key);
+    if (!b) {
+      b = { x: new Date(centerMs), y: 0, ids: [], label };
+      map.set(key, b);
+    }
+    b.y += vidSegments.length;
+    b.ids.push(vid);
+  }
+
+  return Array.from(map.values()).sort((a, b) => a.x.getTime() - b.x.getTime());
+}
+
+function barStyleForUnit(unit) {
+  if (unit === 'month') return { barThickness: 12, borderRadius: 3, borderWidth: 0 };
+  if (unit === 'week') return { barThickness: 9, borderRadius: 2, borderWidth: 0 };
+  return { barThickness: 6, borderRadius: 2, borderWidth: 0 };
+}
+
+function updateChartHint(unit) {
+  const unitLabel = unit === 'month' ? 'Monthly buckets' : unit === 'week' ? 'Weekly buckets' : 'Daily buckets';
+  chartHint.replaceChildren();
+  const pill = document.createElement('span');
+  pill.className = 'bucket-pill';
+  pill.textContent = unitLabel;
+  const tip = document.createElement('span');
+  tip.textContent = 'Drag chart to zoom \u00B7 click a bar to jump \u00B7 double-click to reset';
+  chartHint.append(pill, tip);
+}
+
+function applyBucketUnit(unit) {
+  if (!chart || unit === currentBucketUnit) return;
+  currentBucketUnit = unit;
+  chartBuckets = buildBuckets(currentSegments, currentMeta, unit);
+  const ds = chart.data.datasets[0];
+  const st = barStyleForUnit(unit);
+  ds.data = chartBuckets.map(b => ({ x: b.x, y: b.y }));
+  ds.barThickness = st.barThickness;
+  ds.borderRadius = st.borderRadius;
+  ds.borderWidth = st.borderWidth;
+  updateChartHint(unit);
+  chart.update('none');
+}
+
 function jumpToVideos(videoIds) {
   if (!videoIds || videoIds.length === 0) return;
-  videoIds.forEach(id => expandedVideos.add(id));
+  const idSet = new Set(videoIds);
   const entries = getFilteredSortedEntries();
-  const targetIdx = entries.findIndex(e => videoIds.includes(e.vid));
+  const targetIdx = entries.findIndex(e => idSet.has(e.vid));
+  if (targetIdx === -1) return;
+
+  const firstVid = entries[targetIdx].vid;
+  expandedVideos.add(firstVid);
   if (targetIdx >= visibleLimit) {
     visibleLimit = targetIdx + 10;
   }
   renderResultsList();
 
-  const firstEl = qs(`.video-row[data-video-id="${videoIds[0]}"]`, resultsList);
+  const firstEl = qs(`.video-row[data-video-id="${firstVid}"]`, resultsList);
   if (firstEl) {
     firstEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
@@ -589,6 +682,7 @@ function onChartRangeChanged() {
   const fullMax = chartGlobalMax ? chartGlobalMax.getTime() : 0;
   isZoomed = (activeRangeMin > fullMin + 86400000) || (activeRangeMax < fullMax - 86400000);
   resetZoomBtn.hidden = !isZoomed;
+  applyBucketUnit(chooseBucketUnit(activeRangeMin, activeRangeMax));
   visibleLimit = PAGE_SIZE;
   renderResultsList();
 }
@@ -601,6 +695,9 @@ function resetZoom() {
   isZoomed = false;
   resetZoomBtn.hidden = true;
   rangeBtns.forEach(b => b.classList.toggle('active', b.dataset.range === 'all'));
+  if (chartGlobalMin && chartGlobalMax) {
+    applyBucketUnit(chooseBucketUnit(chartGlobalMin.getTime(), chartGlobalMax.getTime()));
+  }
   visibleLimit = PAGE_SIZE;
   renderResultsList();
 }
@@ -637,27 +734,19 @@ function renderChart(word, segments, meta, dateRange) {
     globalMin = new Date(Math.min(...allDates));
     globalMax = new Date(Math.max(...allDates));
   }
-  globalMin.setDate(globalMin.getDate() - 7);
-  globalMax.setDate(globalMax.getDate() + 7);
+  globalMin.setDate(globalMin.getDate() - 15);
+  globalMax.setDate(globalMax.getDate() + 15);
   chartGlobalMin = globalMin;
   chartGlobalMax = globalMax;
 
-  const chartData = {};
-  for (const [vid, vidSegments] of Object.entries(segments)) {
-    const m = meta[vid];
-    if (!m) continue;
-    const date = new Date(m.upload_date);
-    const key = date.toISOString().slice(0, 10);
-    if (!chartData[key]) chartData[key] = { count: 0, date, ids: [] };
-    chartData[key].count += vidSegments.length;
-    chartData[key].ids.push(vid);
-  }
+  currentBucketUnit = chooseBucketUnit(globalMin.getTime(), globalMax.getTime());
+  chartBuckets = buildBuckets(segments, meta, currentBucketUnit);
+  updateChartHint(currentBucketUnit);
 
-  const sortedEntries = Object.entries(chartData).sort((a, b) => a[1].date.getTime() - b[1].date.getTime());
-  const data = sortedEntries.map(([, { count, date }]) => ({ x: date, y: count }));
-  chartVideoIds = sortedEntries.map(([, { ids }]) => ids);
-
+  const data = chartBuckets.map(b => ({ x: b.x, y: b.y }));
+  const st = barStyleForUnit(currentBucketUnit);
   const colors = getChartColors();
+
   chart = new Chart(ctx, {
     type: 'bar',
     plugins: [hoverDatePlugin],
@@ -667,12 +756,12 @@ function renderChart(word, segments, meta, dateRange) {
         data,
         backgroundColor: colors.bar,
         borderColor: colors.bar,
-        borderWidth: 1.5,
+        borderWidth: st.borderWidth,
         hoverBackgroundColor: colors.barHover,
         hoverBorderColor: colors.barHover,
-        borderRadius: 1,
+        borderRadius: st.borderRadius,
         borderSkipped: false,
-        barThickness: 4,
+        barThickness: st.barThickness,
         minBarLength: 4,
       }],
     },
@@ -686,7 +775,8 @@ function renderChart(word, segments, meta, dateRange) {
       },
       onClick: (event, elements) => {
         if (elements.length > 0) {
-          jumpToVideos(chartVideoIds[elements[0].index]);
+          const bucket = chartBuckets[elements[0].index];
+          if (bucket) jumpToVideos(bucket.ids);
         }
       },
       plugins: {
@@ -717,7 +807,16 @@ function renderChart(word, segments, meta, dateRange) {
           cornerRadius: 4,
           displayColors: false,
           callbacks: {
-            label: item => `${item.raw.y} mention${item.raw.y !== 1 ? 's' : ''} — click to jump`,
+            title: items => {
+              const bucket = items.length ? chartBuckets[items[0].dataIndex] : null;
+              return bucket ? bucket.label : '';
+            },
+            label: item => {
+              const bucket = chartBuckets[item.dataIndex];
+              const vids = bucket ? bucket.ids.length : 1;
+              const m = item.raw.y;
+              return `${m} mention${m !== 1 ? 's' : ''} across ${vids} video${vids !== 1 ? 's' : ''} \u2014 click to jump`;
+            },
           },
         },
       },

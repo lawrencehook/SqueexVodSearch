@@ -31,3 +31,11 @@ preprocessing\venv\Scripts\python preprocessing/scripts/update_db.py --all
 - `--cookies-from-browser firefox` — pass browser cookies to `yt-dlp` if YouTube requires auth.
 
 Progress is committed to `squeex.db` after every video, so if a run is interrupted you can safely re-run it and it will resume where it left off.
+
+## Publishing frontend & `suggestions.json` updates
+
+Both GitHub Pages frontends share the same history:
+```bash
+git push origin main          # https://lawrencehook.github.io/SqueexVodSearch/
+git push squeeniehutjr main   # https://squeeniehutjr.github.io/vod-search/
+```

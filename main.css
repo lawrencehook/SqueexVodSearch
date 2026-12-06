@@ -461,14 +461,28 @@ body {
 
 #canvas-container {
 	width: 100%;
-	height: 130px;
+	height: 160px;
 }
 
 #chart-hint {
-	margin-top: 5px;
-	font-size: 0.75rem;
+	margin-top: 6px;
+	font-size: 0.76rem;
 	color: var(--text-muted);
-	text-align: right;
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.bucket-pill {
+	font-family: var(--font-mono);
+	font-size: 0.72rem;
+	color: var(--text-secondary);
+	background: var(--bg);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	padding: 1px 7px;
 }
 
 /* Info / Empty message */
@@ -482,22 +496,22 @@ body {
 	border-radius: var(--radius);
 }
 
-/* Inline YouTube Player Dock */
+/* Inline YouTube Player Dock — wide 16:9 video on top, details below */
 #player-dock {
-	position: sticky;
-	top: 58px;
-	z-index: 20;
-	display: grid;
-	grid-template-columns: 380px 1fr;
-	gap: 16px;
-	padding: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 14px;
 	background: var(--bg-subtle);
 	border: 1px solid var(--accent);
 	border-radius: var(--radius);
+	scroll-margin-top: 66px;
 }
 
 #player-frame-wrap {
 	width: 100%;
+	max-width: 900px;
+	margin: 0 auto;
 	aspect-ratio: 16 / 9;
 	background: #000;
 	border-radius: var(--radius-sm);
@@ -512,6 +526,9 @@ body {
 }
 
 #player-meta {
+	width: 100%;
+	max-width: 900px;
+	margin: 0 auto;
 	min-width: 0;
 	display: flex;
 	flex-direction: column;
@@ -1055,8 +1072,7 @@ mark {
 	}
 
 	#player-dock {
-		position: static;
-		grid-template-columns: 1fr;
+		padding: 10px;
 		gap: 10px;
 	}
 
