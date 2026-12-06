@@ -755,7 +755,7 @@ body {
 /* Table column header */
 #results-table-header {
 	display: grid;
-	grid-template-columns: 1fr 76px 82px 112px 72px;
+	grid-template-columns: 1fr 90px 70px 76px 108px 66px;
 	align-items: center;
 	gap: 10px;
 	padding: 6px 12px;
@@ -770,8 +770,12 @@ body {
 	border-radius: var(--radius) var(--radius) 0 0;
 }
 
-#results-table-header .col-first,
-#results-table-header .col-span,
+#results-table-header .col-timeline {
+	text-align: center;
+}
+
+#results-table-header .col-length,
+#results-table-header .col-density,
 #results-table-header .col-date,
 #results-table-header .col-hits {
 	text-align: right;
@@ -801,7 +805,7 @@ body {
 
 .video-row-header {
 	display: grid;
-	grid-template-columns: 18px 58px minmax(0, 1fr) 76px 82px 112px 72px;
+	grid-template-columns: 18px 58px minmax(0, 1fr) 90px 70px 76px 108px 66px;
 	align-items: center;
 	gap: 10px;
 	padding: 8px 12px;
@@ -894,8 +898,36 @@ body {
 	white-space: nowrap;
 }
 
-.col-stat.stat-first {
+.col-stat.stat-density {
 	color: var(--text-secondary);
+}
+
+/* Mini VOD Timeline sparkline (0%-100% mention positions) */
+.vod-timeline {
+	position: relative;
+	width: 100%;
+	height: 16px;
+	display: flex;
+	align-items: center;
+}
+
+.vod-timeline-track {
+	width: 100%;
+	height: 3px;
+	background: var(--border-strong);
+	border-radius: 2px;
+	opacity: 0.7;
+}
+
+.vod-timeline-tick {
+	position: absolute;
+	top: 2px;
+	width: 2.5px;
+	height: 12px;
+	background: var(--accent);
+	border-radius: 1px;
+	transform: translateX(-50%);
+	opacity: 0.9;
 }
 
 .hits-cell {
@@ -1080,8 +1112,9 @@ mark {
 		grid-template-columns: 1fr 96px 56px;
 	}
 
-	#results-table-header .col-first,
-	#results-table-header .col-span {
+	#results-table-header .col-timeline,
+	#results-table-header .col-length,
+	#results-table-header .col-density {
 		display: none;
 	}
 
@@ -1090,8 +1123,9 @@ mark {
 		gap: 8px;
 	}
 
-	.video-row-header .stat-first,
-	.video-row-header .stat-span {
+	.video-row-header .vod-timeline,
+	.video-row-header .stat-length,
+	.video-row-header .stat-density {
 		display: none;
 	}
 

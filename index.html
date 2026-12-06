@@ -92,9 +92,7 @@
 		<div id="info-message" hidden></div>
 
 		<section id="player-dock" hidden>
-			<div id="player-frame-wrap">
-				<iframe id="player-iframe" title="YouTube video player" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
-			</div>
+			<div id="player-frame-wrap"></div>
 			<div id="player-meta">
 				<div id="player-top">
 					<div id="player-title-wrap">
@@ -122,15 +120,17 @@
 					<div id="sort-buttons" role="group" aria-label="Sort results">
 						<button data-sort="newest" type="button" class="active">Newest</button>
 						<button data-sort="oldest" type="button">Oldest</button>
-						<button data-sort="mentions" type="button">Most mentions</button>
+						<button data-sort="mentions" type="button">Most hits</button>
+						<button data-sort="density" type="button">Density</button>
 					</div>
 				</div>
 			</div>
 
 			<div id="results-table-header">
 				<span class="col-video">Video</span>
-				<span class="col-first" title="Timestamp of first mention">First</span>
-				<span class="col-span" title="Time between first and last mention">Spread</span>
+				<span class="col-timeline" title="Where mentions occur in the VOD (0%–100%)">Timeline</span>
+				<span class="col-length" title="Total video duration">Length</span>
+				<span class="col-density" title="Mentions per hour of video">Hits/hr</span>
 				<span class="col-date">Date</span>
 				<span class="col-hits">Hits</span>
 			</div>

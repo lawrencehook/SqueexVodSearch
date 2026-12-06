@@ -28,7 +28,7 @@ const chartHint = qs('#chart-hint');
 const infoMessage = qs('#info-message');
 
 const playerDock = qs('#player-dock');
-const playerIframe = qs('#player-iframe');
+const playerFrameWrap = qs('#player-frame-wrap');
 const playerTitle = qs('#player-title');
 const playerDate = qs('#player-date');
 const playerExtLink = qs('#player-ext-link');
@@ -94,15 +94,25 @@ function formatTimestamp(seconds) {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
-function formatSpread(segments) {
-  if (!segments || segments.length < 2) return '\u2014';
-  const first = Number(segments[0][0]) || 0;
-  const last = Number(segments[segments.length - 1][0]) || 0;
-  const diff = Math.max(0, Math.floor(last - first));
-  if (diff < 60) return `${diff}s`;
-  const h = Math.floor(diff / 3600);
-  const m = Math.floor((diff % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (total === 0) return '\u2014';
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
+}
+
+function calcDensity(hitCount, durationSec) {
+  const dur = Number(durationSec) || 0;
+  if (dur <= 0 || hitCount <= 0) return 0;
+  return hitCount / (Math.max(dur, 60) / 3600);
+}
+
+function formatDensity(density) {
+  if (!density || density <= 0) return '\u2014';
+  if (density >= 100) return `${Math.round(density)}/hr`;
+  return `${density.toFixed(1)}/hr`;
 }
 
 function escapeRegExp(str) {
@@ -203,7 +213,7 @@ suggestionsEl.addEventListener('wheel', e => {
 }, { passive: false });
 new ResizeObserver(updateSuggestionsScroll).observe(suggestionsEl);
 
-/* Inline YouTube Player */
+/* Inline YouTube Player — always mounts a fresh visible iframe for reliable first-click autoplay */
 function openPlayer(vid, startTime, captionText) {
   const meta = currentMeta[vid];
   const segments = currentSegments[vid] || [];
@@ -211,11 +221,21 @@ function openPlayer(vid, startTime, captionText) {
 
   activePlayback = { vid, startTime: Number(startTime) };
   playerDock.hidden = false;
-  playerIframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?start=${t}&autoplay=1&rel=0`;
+
+  const iframe = document.createElement('iframe');
+  iframe.id = 'player-iframe';
+  iframe.title = meta ? meta.title : 'YouTube video player';
+  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+  iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
+  iframe.allowFullscreen = true;
+  iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(vid)}?start=${t}&autoplay=1&rel=0`;
+  playerFrameWrap.replaceChildren(iframe);
 
   playerTitle.textContent = meta ? meta.title : vid;
   playerTitle.href = `https://www.youtube.com/watch?v=${vid}&t=${t}`;
-  playerDate.textContent = meta ? formatDate(meta.upload_date) : '';
+  playerDate.textContent = meta
+    ? `${formatDate(meta.upload_date)}${meta.duration ? ` \u00B7 ${formatDuration(meta.duration)}` : ''}`
+    : '';
   playerExtLink.href = `https://www.youtube.com/watch?v=${vid}&t=${t}`;
 
   const highlightRegex = new RegExp(`(${escapeRegExp(currentWord)})`, 'gi');
@@ -245,7 +265,7 @@ function openPlayer(vid, startTime, captionText) {
 function closePlayer() {
   activePlayback = null;
   playerDock.hidden = true;
-  playerIframe.src = 'about:blank';
+  playerFrameWrap.replaceChildren();
   syncPlayingRowHighlight();
 }
 
@@ -291,6 +311,12 @@ function getFilteredSortedEntries() {
     entries.sort((a, b) => a.ts - b.ts);
   } else if (currentSort === 'mentions') {
     entries.sort((a, b) => b.segments.length - a.segments.length || b.ts - a.ts);
+  } else if (currentSort === 'density') {
+    entries.sort((a, b) => {
+      const da = calcDensity(a.segments.length, a.meta.duration);
+      const db = calcDensity(b.segments.length, b.meta.duration);
+      return db - da || b.segments.length - a.segments.length || b.ts - a.ts;
+    });
   }
 
   return entries;
@@ -387,13 +413,39 @@ function buildVideoRow(entry, highlightRegex, maxHits) {
   titleSpan.title = meta.title;
   titleSpan.textContent = meta.title;
 
-  const firstStat = document.createElement('span');
-  firstStat.className = 'col-stat stat-first';
-  firstStat.textContent = segments.length > 0 ? formatTimestamp(segments[0][0]) : '\u2014';
+  // Mini VOD timeline sparkline (0%-100% mention positions)
+  const duration = Number(meta.duration) || (segments.length ? Number(segments[segments.length - 1][0]) || 0 : 0);
+  const timelineEl = document.createElement('div');
+  timelineEl.className = 'vod-timeline';
+  timelineEl.title = duration > 0
+    ? `${segments.length} mention${segments.length !== 1 ? 's' : ''} across ${formatDuration(duration)}`
+    : '';
+  const track = document.createElement('div');
+  track.className = 'vod-timeline-track';
+  timelineEl.append(track);
+  if (duration > 0) {
+    // Deduplicate visual buckets (~40 slots) so 60-hit VODs stay crisp
+    const usedSlots = new Set();
+    for (const [segStart] of segments) {
+      const pct = Math.max(2, Math.min(98, (Number(segStart) / duration) * 100));
+      const slot = Math.round(pct / 2.2);
+      if (usedSlots.has(slot)) continue;
+      usedSlots.add(slot);
+      const tick = document.createElement('span');
+      tick.className = 'vod-timeline-tick';
+      tick.style.left = `${pct.toFixed(1)}%`;
+      timelineEl.append(tick);
+    }
+  }
 
-  const spanStat = document.createElement('span');
-  spanStat.className = 'col-stat stat-span';
-  spanStat.textContent = formatSpread(segments);
+  const lengthStat = document.createElement('span');
+  lengthStat.className = 'col-stat stat-length';
+  lengthStat.textContent = formatDuration(duration);
+
+  const densityVal = calcDensity(segments.length, duration);
+  const densityStat = document.createElement('span');
+  densityStat.className = 'col-stat stat-density';
+  densityStat.textContent = formatDensity(densityVal);
 
   const dateEl = document.createElement('span');
   dateEl.className = 'col-stat stat-date';
@@ -414,7 +466,7 @@ function buildVideoRow(entry, highlightRegex, maxHits) {
   barTrack.append(barFill);
   hitsCell.append(badge, barTrack);
 
-  header.append(chevron, thumbBtn, titleSpan, firstStat, spanStat, dateEl, hitsCell);
+  header.append(chevron, thumbBtn, titleSpan, timelineEl, lengthStat, densityStat, dateEl, hitsCell);
   header.addEventListener('click', () => {
     if (allExpanded) {
       allExpanded = false;
