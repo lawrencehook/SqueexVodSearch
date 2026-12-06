@@ -31,6 +31,13 @@
 			</div>
 
 			<div id="header-actions">
+				<button id="all-vods-btn" class="icon-btn" type="button" title="Browse all 1,965 VODs">
+					<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+						<path fill="currentColor" d="M1.75 2.5a.75.75 0 0 0 0 1.5h12.5a.75.75 0 0 0 0-1.5H1.75Zm0 4.75a.75.75 0 0 0 0 1.5h12.5a.75.75 0 0 0 0-1.5H1.75Zm0 4.75a.75.75 0 0 0 0 1.5h12.5a.75.75 0 0 0 0-1.5H1.75Z"/>
+					</svg>
+					<span class="btn-label">All VODs</span>
+				</button>
+
 				<button id="random-btn" class="icon-btn" type="button" title="Random search">
 					<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
 						<path fill="currentColor" d="M11.78 2.22a.75.75 0 0 1 1.06 0l2 2a.75.75 0 0 1 0 1.06l-2 2a.75.75 0 1 1-1.06-1.06l.72-.72H11a3.25 3.25 0 0 0-2.66 1.38L6.1 10.04A4.75 4.75 0 0 1 2.22 12H1.25a.75.75 0 0 1 0-1.5h.97a3.25 3.25 0 0 0 2.66-1.38l2.24-3.16A4.75 4.75 0 0 1 11 4h1.5l-.72-.72a.75.75 0 0 1 0-1.06Zm1.06 7.5a.75.75 0 0 0-1.06 1.06l.72.72H11a3.25 3.25 0 0 1-2.25-.9l-.86 1.21A4.75 4.75 0 0 0 11 13h1.5l-.72.72a.75.75 0 1 0 1.06 1.06l2-2a.75.75 0 0 0 0-1.06l-2-2ZM2.22 4H1.25a.75.75 0 0 0 0 1.5h.97c.88 0 1.7.36 2.3.96l.87-1.22A4.73 4.73 0 0 0 2.22 4Z"/>
@@ -98,6 +105,19 @@
 			</div>
 			<div id="player-frame-wrap"></div>
 			<div id="player-meta">
+				<div id="player-scrubber-wrap" hidden>
+					<div id="player-scrubber" role="slider" aria-label="Jump to timestamp in video" tabindex="0">
+						<div id="player-scrubber-track"></div>
+						<div id="player-scrubber-markers"></div>
+						<div id="player-scrubber-playhead"></div>
+						<div id="player-scrubber-tooltip" hidden></div>
+					</div>
+					<div id="player-scrubber-labels">
+						<span>0:00</span>
+						<span id="player-scrubber-hint">Click anywhere on timeline to jump</span>
+						<span id="player-scrubber-end"></span>
+					</div>
+				</div>
 				<div id="player-title-wrap">
 					<a id="player-title" href="" target="_blank" rel="noopener noreferrer"></a>
 					<span id="player-date"></span>
@@ -115,22 +135,16 @@
 				</div>
 				<div id="toolbar-right">
 					<button id="expand-all-btn" type="button">Expand all</button>
-					<div id="sort-buttons" role="group" aria-label="Sort results">
-						<button data-sort="newest" type="button" class="active">Newest</button>
-						<button data-sort="oldest" type="button">Oldest</button>
-						<button data-sort="mentions" type="button">Most hits</button>
-						<button data-sort="wpm" type="button" title="Sort by overall words per minute">WPM</button>
-					</div>
 				</div>
 			</div>
 
 			<div id="results-table-header">
-				<span class="col-video">Video</span>
+				<button class="col-sort col-video" data-sort="title" type="button">Video <span class="sort-ind"></span></button>
 				<span class="col-timeline" title="Where mentions occur in the VOD (0%–100%)">Timeline</span>
-				<span class="col-length" title="Total video duration">Length</span>
-				<span class="col-wpm" title="Overall speaking rate across the entire VOD (words per minute)">WPM</span>
-				<span class="col-date">Date</span>
-				<span class="col-hits">Hits</span>
+				<button class="col-sort col-length" data-sort="duration" type="button" title="Sort by video length">Length <span class="sort-ind"></span></button>
+				<button class="col-sort col-wpm" data-sort="wpm" type="button" title="Sort by overall speaking rate (words per minute)">WPM <span class="sort-ind"></span></button>
+				<button class="col-sort col-date active" data-sort="date" type="button" title="Sort by upload date">Date <span class="sort-ind">&#8595;</span></button>
+				<button class="col-sort col-hits" data-sort="hits" type="button" title="Sort by mention count">Hits <span class="sort-ind"></span></button>
 			</div>
 			<div id="results-list"></div>
 

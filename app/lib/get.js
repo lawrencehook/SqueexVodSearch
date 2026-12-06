@@ -123,7 +123,12 @@ function getPhrase(phrase) {
 	return { word: normalized, segments: segmentData, meta: pickMeta(segmentData), dateRange, updatedAt };
 }
 
+function getAllVideos() {
+	return { meta, dateRange, updatedAt };
+}
+
 module.exports = {
 	getWord,
 	getPhrase,
+	getAllVideos,
 };

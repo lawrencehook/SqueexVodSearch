@@ -1,8 +1,14 @@
 const express = require('express');
 const router = express.Router();
-const { getWord, getPhrase } = require('../lib/get');
+const { getWord, getPhrase, getAllVideos } = require('../lib/get');
 
 const MAX_QUERY_LEN = 100;
+
+/* GET all videos metadata (for All VODs browse mode) */
+router.get('/api/videos', function(req, res) {
+  res.set('Cache-Control', 'public, max-age=3600');
+  return res.json(getAllVideos());
+});
 
 /* GET query */
 router.get('/:query', function(req, res) {
