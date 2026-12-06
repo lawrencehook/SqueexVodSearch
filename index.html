@@ -13,6 +13,7 @@
 	<script defer src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
 	<script defer src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
 	<script defer src="main.js"></script>
+	<script defer src="analytics.js"></script>
 </head>
 <body>
 
@@ -31,11 +32,18 @@
 			</div>
 
 			<div id="header-actions">
-				<button id="all-vods-btn" class="icon-btn" type="button" title="Browse all 1,965 VODs">
+				<button id="all-vods-btn" class="icon-btn" type="button" title="Browse all VODs">
 					<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
 						<path fill="currentColor" d="M1.75 2.5a.75.75 0 0 0 0 1.5h12.5a.75.75 0 0 0 0-1.5H1.75Zm0 4.75a.75.75 0 0 0 0 1.5h12.5a.75.75 0 0 0 0-1.5H1.75Zm0 4.75a.75.75 0 0 0 0 1.5h12.5a.75.75 0 0 0 0-1.5H1.75Z"/>
 					</svg>
 					<span class="btn-label">All VODs</span>
+				</button>
+
+				<button id="analytics-btn" class="icon-btn" type="button" title="Corpus & VOD analytics">
+					<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+						<path fill="currentColor" d="M1.5 1.75V13.5h13.75a.75.75 0 0 1 0 1.5H.75a.75.75 0 0 1-.75-.75V1.75a.75.75 0 0 1 1.5 0Zm14.28 2.53-5.25 5.25a.75.75 0 0 1-1.06 0L7 7.06 4.28 9.78a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042l3.25-3.25a.75.75 0 0 1 1.06 0L10 7.94l4.72-4.72a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042Z"/>
+					</svg>
+					<span class="btn-label">Analytics</span>
 				</button>
 
 				<button id="random-btn" class="icon-btn" type="button" title="Random search">
@@ -135,6 +143,7 @@
 					<a id="player-title" href="" target="_blank" rel="noopener noreferrer"></a>
 					<span id="player-date"></span>
 				</div>
+				<div id="player-standouts" class="standout-strip" hidden></div>
 				<div id="player-caption"></div>
 				<div id="player-timestamps"></div>
 			</div>
@@ -164,6 +173,140 @@
 			<div id="load-more-bar" hidden>
 				<button id="load-more-btn" type="button"></button>
 				<button id="load-all-btn" type="button">Show all</button>
+			</div>
+		</section>
+
+		<section id="analytics-view" hidden>
+			<div id="an-kpi-strip"></div>
+
+			<nav id="an-subtabs" role="tablist" aria-label="Analytics sections">
+				<button type="button" role="tab" data-tab="eras" class="active" aria-selected="true">Eras &amp; Breakouts</button>
+				<button type="button" role="tab" data-tab="compare" aria-selected="false">Word Compare</button>
+				<button type="button" role="tab" data-tab="spotlight" aria-selected="false">VOD Spotlight</button>
+				<button type="button" role="tab" data-tab="leaderboards" aria-selected="false">Leaderboards</button>
+				<button type="button" role="tab" data-tab="cadence" aria-selected="false">Stream Cadence</button>
+			</nav>
+
+			<div class="an-card" id="an-compare-card" data-an-panel="compare" hidden>
+				<div class="an-card-head">
+					<div>
+						<h2 class="an-card-title">Word Compare</h2>
+						<p class="an-card-sub">Overlay up to 4 words or phrases across the archive timeline</p>
+					</div>
+					<div class="an-seg" id="an-compare-mode" role="group" aria-label="Compare metric">
+						<button type="button" data-mode="rate" class="active" title="Mentions per streamed hour">Per hour</button>
+						<button type="button" data-mode="raw" title="Raw monthly mention count">Raw count</button>
+					</div>
+				</div>
+				<div id="an-compare-controls">
+					<div id="an-compare-chips"></div>
+					<form id="an-compare-form">
+						<input id="an-compare-input" type="text" placeholder="+ Add word or phrase..." autocomplete="off" spellcheck="false">
+						<button type="submit">Add</button>
+					</form>
+				</div>
+				<div id="an-compare-presets"></div>
+				<div class="an-canvas-wrap an-canvas-tall">
+					<canvas id="an-compare-chart"></canvas>
+				</div>
+			</div>
+
+			<div class="an-card" id="an-spotlight-card" data-an-panel="spotlight" hidden>
+				<div class="an-card-head">
+					<div>
+						<h2 class="an-card-title">VOD Spotlight</h2>
+						<p class="an-card-sub">Words that stand out vs the surrounding &plusmn;15 VODs &amp; within-VOD WPM pacing</p>
+					</div>
+					<div id="an-spotlight-picker-wrap">
+						<input id="an-vod-search" type="text" placeholder="Pick any VOD by title or date..." autocomplete="off" spellcheck="false">
+						<button id="an-vod-random-btn" type="button" title="Inspect a random VOD">Random VOD</button>
+						<div id="an-vod-dropdown" hidden></div>
+					</div>
+				</div>
+				<div id="an-spotlight-body">
+					<div id="an-spotlight-meta"></div>
+					<div id="an-spotlight-standouts" class="standout-strip"></div>
+					<div id="an-spotlight-bar">
+						<div id="an-spotlight-callouts"></div>
+						<div class="an-seg" id="an-spotlight-metric" role="group" aria-label="Spotlight chart metric">
+							<button type="button" data-metric="wpm" class="active">WPM Pacing</button>
+							<button type="button" data-metric="vocab">Vocab Richness</button>
+						</div>
+					</div>
+					<div class="an-canvas-wrap">
+						<canvas id="an-pacing-chart"></canvas>
+					</div>
+					<div class="an-chart-hint" id="an-pacing-hint">Click any bar to jump the player to that moment &middot; dashed line = channel average WPM</div>
+				</div>
+			</div>
+
+			<div class="an-card" id="an-eras-card" data-an-panel="eras">
+				<div class="an-card-head">
+					<div>
+						<h2 class="an-card-title">Eras &amp; Breakout Words</h2>
+						<p class="an-card-sub" id="an-eras-sub">Analytically derived vocabulary eras (TF-IDF temporal segmentation) &middot; multiplier = rate vs rest of archive</p>
+					</div>
+					<div class="an-seg" id="an-eras-mode" role="group" aria-label="Era grouping">
+						<button type="button" data-mode="detected" class="active">Detected Eras</button>
+						<button type="button" data-mode="yearly">By Year</button>
+					</div>
+				</div>
+				<div id="an-rising-wrap">
+					<div class="an-sub-label">Rising (Last 90 Days)</div>
+					<div id="an-rising-pills"></div>
+				</div>
+				<div id="an-eras-ribbon"></div>
+				<div id="an-eras-grid"></div>
+			</div>
+
+			<div class="an-card" id="an-cadence-card" data-an-panel="cadence" hidden>
+				<div class="an-card-head">
+					<div>
+						<h2 class="an-card-title">Stream Cadence &amp; Longitudinal Trends</h2>
+						<p class="an-card-sub" id="an-cadence-sub">Monthly streamed hours (bars) vs average WPM (line)</p>
+					</div>
+					<div class="an-seg" id="an-cadence-overlay" role="group" aria-label="Monthly overlay line">
+						<button type="button" data-overlay="wpm" class="active">Avg WPM</button>
+						<button type="button" data-overlay="vocab">Vocab Richness</button>
+						<button type="button" data-overlay="duration">Avg VOD Length</button>
+					</div>
+				</div>
+				<div class="an-canvas-wrap">
+					<canvas id="an-cadence-chart"></canvas>
+				</div>
+
+				<div id="an-cadence-highlights"></div>
+
+				<div class="an-subgrid-2">
+					<div class="an-subcard">
+						<div class="an-subcard-title">VOD Length Distribution</div>
+						<div class="an-canvas-wrap an-canvas-sm">
+							<canvas id="an-durdist-chart"></canvas>
+						</div>
+					</div>
+					<div class="an-subcard">
+						<div class="an-subcard-title">Uploads by Day of Week</div>
+						<div class="an-canvas-wrap an-canvas-sm">
+							<canvas id="an-dow-chart"></canvas>
+						</div>
+					</div>
+				</div>
+			</div>
+
+			<div class="an-card" id="an-leaderboards-card" data-an-panel="leaderboards" hidden>
+				<div class="an-card-head">
+					<div>
+						<h2 class="an-card-title">VOD Leaderboards</h2>
+						<p class="an-card-sub">Click any row to play &middot; click Inspect to open in VOD Spotlight</p>
+					</div>
+					<div class="an-seg" id="an-lb-tabs" role="group" aria-label="Leaderboard category" title="Click active tab to toggle ascending / descending">
+						<button type="button" data-lb="peakYap" class="active">Peak Yap (5m) <span class="lb-ind">&#8595;</span></button>
+						<button type="button" data-lb="wpm">WPM <span class="lb-ind"></span></button>
+						<button type="button" data-lb="length">Length <span class="lb-ind"></span></button>
+						<button type="button" data-lb="richestVocab">Vocab Richness <span class="lb-ind"></span></button>
+					</div>
+				</div>
+				<div id="an-lb-list"></div>
 			</div>
 		</section>
 	</main>

@@ -94,6 +94,86 @@ def get_sec(time_str: str) -> int:
     return int(h) * 3600 + int(m) * 60 + int(s)
 
 
+TOKEN_RE = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*")
+
+
+def tokenize_text(text: str) -> list[str]:
+    """Extract lowercase word tokens, stripping edge punctuation while keeping contractions."""
+    normalized = text.lower().replace("\u2019", "'").replace("\u2018", "'")
+    return TOKEN_RE.findall(normalized)
+
+
+def build_word_map_from_segments(segments: list, sw: set) -> dict[str, list[int]]:
+    word_map: dict[str, set[int]] = {}
+    for idx, seg in enumerate(segments):
+        text = seg[1] if len(seg) > 1 and isinstance(seg[1], str) else ""
+        for word in tokenize_text(text):
+            if word in sw:
+                continue
+            if word in word_map:
+                word_map[word].add(idx)
+            else:
+                word_map[word] = {idx}
+    return {word: sorted(idxs) for word, idxs in word_map.items()}
+
+
+def rebuild_word_map(conn: sqlite3.Connection) -> tuple[int, int, int, int]:
+    """Rebuild the entire word_map table from videos.segments using normalized tokenization."""
+    sw = load_stopwords()
+    before_rows, before_words = conn.execute(
+        "SELECT COUNT(*), COUNT(DISTINCT word) FROM word_map"
+    ).fetchone()
+
+    print(
+        f"Rebuilding word_map (before: {before_rows:,} rows, {before_words:,} unique words)...",
+        flush=True,
+    )
+    t0 = time.time()
+
+    c = conn.cursor()
+    c.execute("DROP INDEX IF EXISTS idx_word")
+    c.execute("DELETE FROM word_map")
+
+    batch: list[tuple[str, str, str]] = []
+    processed = 0
+    for vid, seg_json in conn.execute("SELECT vid, segments FROM videos"):
+        segments = json.loads(seg_json) if seg_json else []
+        wm = build_word_map_from_segments(segments, sw)
+        for word, idxs in wm.items():
+            batch.append((word, vid, json.dumps(idxs, separators=(",", ":"))))
+        if len(batch) >= 50000:
+            c.executemany(
+                "INSERT INTO word_map (word, vid, segment_indexes) VALUES (?, ?, ?)",
+                batch,
+            )
+            batch.clear()
+        processed += 1
+        if processed % 400 == 0:
+            print(f"  processed {processed} videos ({time.time() - t0:.1f}s)...", flush=True)
+
+    if batch:
+        c.executemany(
+            "INSERT INTO word_map (word, vid, segment_indexes) VALUES (?, ?, ?)",
+            batch,
+        )
+        batch.clear()
+
+    print("Creating idx_word and running ANALYZE...", flush=True)
+    c.execute("CREATE INDEX IF NOT EXISTS idx_word ON word_map(word)")
+    c.execute("ANALYZE")
+    conn.commit()
+
+    after_rows, after_words = conn.execute(
+        "SELECT COUNT(*), COUNT(DISTINCT word) FROM word_map"
+    ).fetchone()
+    print(
+        f"Rebuilt word_map across {processed} videos in {time.time() - t0:.1f}s "
+        f"(after: {after_rows:,} rows, {after_words:,} unique words).",
+        flush=True,
+    )
+    return before_rows, before_words, after_rows, after_words
+
+
 def parse_vtt(vtt_path: str, sw: set) -> dict:
     """Parse a .vtt file into the exact schema used by parse.py and app/lib/get.js."""
     import webvtt
@@ -123,7 +203,7 @@ def parse_vtt(vtt_path: str, sw: set) -> dict:
         segments.append([start, text])
 
         idx = len(segments) - 1
-        for word in text.split():
+        for word in tokenize_text(text):
             if word in sw:
                 continue
             if word in word_map:
@@ -134,7 +214,7 @@ def parse_vtt(vtt_path: str, sw: set) -> dict:
         full_text += " " + text
         idx_to_time[str(len(full_text))] = get_sec(caption.end)
 
-    word_map_lists = {word: list(idxs) for word, idxs in word_map.items()}
+    word_map_lists = {word: sorted(idxs) for word, idxs in word_map.items()}
     return {
         "segments": segments,
         "word_map": word_map_lists,
@@ -345,7 +425,9 @@ def main() -> int:
     parser.add_argument("--deploy", action="store_true", help="Deploy updated squeex.db to remote and restart PM2")
     parser.add_argument("--deploy-only", action="store_true", help="Skip fetching; only deploy local squeex.db")
     parser.add_argument("--suggestions", action="store_true", help="Regenerate suggestions.json via analyze_deviance.py")
-    parser.add_argument("--all", action="store_true", help="Pull (if DB missing), fetch/update, regenerate suggestions, and deploy")
+    parser.add_argument("--analytics", action="store_true", help="Regenerate analytics.json via build_analytics.py")
+    parser.add_argument("--rebuild-word-map", action="store_true", help="Rebuild word_map from videos.segments with normalized tokenization and exit (unless --suggestions/--analytics/--deploy)")
+    parser.add_argument("--all", action="store_true", help="Pull (if DB missing), fetch/update, regenerate suggestions & analytics, and deploy")
     parser.add_argument("--limit", type=int, default=0, help="Max new videos to process (0 = all)")
     parser.add_argument("--sleep", type=float, default=1.5, help="Seconds to pause between videos (default: 1.5)")
     parser.add_argument("--cookies-from-browser", default=None, help="Pass --cookies-from-browser to yt-dlp (e.g. firefox, chrome)")
@@ -355,6 +437,7 @@ def main() -> int:
 
     if args.all:
         args.suggestions = True
+        args.analytics = True
         args.deploy = True
 
     if args.deploy_only:
@@ -366,6 +449,20 @@ def main() -> int:
 
     conn = sqlite3.connect(args.db)
     ensure_schema(conn)
+
+    if args.rebuild_word_map:
+        rebuild_word_map(conn)
+        conn.close()
+        if args.suggestions:
+            print("\n=== Regenerating suggestions.json ===")
+            subprocess.run([sys.executable, os.path.join(SCRIPT_DIR, "analyze_deviance.py")], check=True)
+        if args.analytics:
+            print("\n=== Regenerating analytics.json ===")
+            subprocess.run([sys.executable, os.path.join(SCRIPT_DIR, "build_analytics.py"), "--db", args.db], check=True)
+        if args.deploy:
+            print("\n=== Deploying to Lightsail ===")
+            deploy_db_to_remote(args.remote_host, args.remote_db, args.db, args.pm2_app)
+        return 0
 
     existing_vids = {row[0] for row in conn.execute("SELECT vid FROM videos").fetchall()}
     max_date = conn.execute("SELECT MAX(upload_date) FROM videos").fetchone()[0]
@@ -482,6 +579,10 @@ def main() -> int:
     if args.suggestions:
         print("\n=== Regenerating suggestions.json ===")
         subprocess.run([sys.executable, os.path.join(SCRIPT_DIR, "analyze_deviance.py")], check=True)
+
+    if args.analytics:
+        print("\n=== Regenerating analytics.json ===")
+        subprocess.run([sys.executable, os.path.join(SCRIPT_DIR, "build_analytics.py"), "--db", args.db], check=True)
 
     if args.deploy:
         if added == 0 and missing:

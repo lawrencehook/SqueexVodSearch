@@ -1,5 +1,6 @@
-// const HOST = 'http://localhost:3003';
-const HOST = 'https://server.lawrencehook.com/SqueexVodSearch';
+const HOST = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+  ? 'http://127.0.0.1:3003'
+  : 'https://server.lawrencehook.com/SqueexVodSearch';
 
 const PAGE_SIZE = 40;
 const SEGMENTS_PER_EXPANDED_VIDEO = 12;
@@ -13,8 +14,10 @@ const input = qs('#search-input');
 const clearBtn = qs('#clear-btn');
 const spinner = qs('#loading-spinner');
 const allVodsBtn = qs('#all-vods-btn');
+const analyticsBtn = qs('#analytics-btn');
 const randomBtn = qs('#random-btn');
 const shareBtn = qs('#share-btn');
+const suggestionsBar = qs('#suggestions-bar');
 const suggestionsEl = qs('#suggestions');
 const sugLeftBtn = qs('.sug-scroll.left');
 const sugRightBtn = qs('.sug-scroll.right');
@@ -37,16 +40,19 @@ const playerScrubber = qs('#player-scrubber');
 const playerScrubberMarkers = qs('#player-scrubber-markers');
 const playerScrubberPlayhead = qs('#player-scrubber-playhead');
 const playerScrubberTooltip = qs('#player-scrubber-tooltip');
+const playerScrubberHint = qs('#player-scrubber-hint');
 const playerScrubberEnd = qs('#player-scrubber-end');
 const playerTitle = qs('#player-title');
 const playerDate = qs('#player-date');
 const playerExtLink = qs('#player-ext-link');
 const playerCloseBtn = qs('#player-close-btn');
 const speedBtns = qsa('#speed-buttons button');
+const playerStandouts = qs('#player-standouts');
 const playerCaption = qs('#player-caption');
 const playerTimestamps = qs('#player-timestamps');
 
 const resultsSection = qs('#results-section');
+const analyticsView = qs('#analytics-view');
 const visibleCountEl = qs('#visible-count');
 const filterInput = qs('#filter-input');
 const expandAllBtn = qs('#expand-all-btn');
@@ -60,7 +66,10 @@ const loadAllBtn = qs('#load-all-btn');
 let activeSearchController = null;
 let chart = null;
 let browseAllMode = false;
+let analyticsMode = false;
 let allVideosCache = null;
+let analyticsDataCache = null;
+let analyticsDataPromise = null;
 
 let currentWord = '';
 let currentSegments = {};
@@ -83,7 +92,10 @@ let allExpanded = false;
 let expandedVideos = new Set();
 let fullyExpandedSegments = new Set();
 let randomPool = [];
-let activePlayback = null; // { vid, startTime, duration }
+let activePlayback = null; // { vid, startTime, duration, meta }
+let playerFocusWord = null;
+let playerFocusSegments = null;
+const videoWordCache = new Map();
 let ytApiPromise = null;
 let ytPlayer = null;
 let ytPlayerVid = null;
@@ -280,13 +292,20 @@ function renderPlayerScrubber(vid, startTime, duration, segments) {
   }
 }
 
+function getActivePlayerSegments(vid) {
+  if (playerFocusWord && activePlayback && activePlayback.vid === vid && Array.isArray(playerFocusSegments)) {
+    return playerFocusSegments;
+  }
+  return (!analyticsMode && currentSegments[vid]) || [];
+}
+
 function getScrubberPointerInfo(clientX) {
   if (!activePlayback || !activePlayback.duration) return null;
   const rect = playerScrubber.getBoundingClientRect();
   if (rect.width <= 0) return null;
   const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   const sec = Math.round(pct * activePlayback.duration);
-  const segs = currentSegments[activePlayback.vid] || [];
+  const segs = getActivePlayerSegments(activePlayback.vid);
   let nearest = null;
   const snapThreshold = Math.max(8, activePlayback.duration * 0.012);
   let bestDist = snapThreshold;
@@ -321,9 +340,19 @@ playerScrubber.addEventListener('click', e => {
   const info = getScrubberPointerInfo(e.clientX);
   if (!info || !activePlayback) return;
   if (info.nearest) {
-    openPlayer(activePlayback.vid, info.nearest[0], info.nearest[1], { scroll: false, exactStart: false });
+    openPlayer(activePlayback.vid, info.nearest[0], info.nearest[1], {
+      scroll: false,
+      exactStart: false,
+      keepFocus: true,
+      metaOverride: activePlayback.meta,
+    });
   } else {
-    openPlayer(activePlayback.vid, info.sec, '', { scroll: false, exactStart: true });
+    openPlayer(activePlayback.vid, info.sec, '', {
+      scroll: false,
+      exactStart: true,
+      keepFocus: true,
+      metaOverride: activePlayback.meta,
+    });
   }
 });
 
@@ -454,34 +483,196 @@ function mountOrSeekPlayer(vid, startSec) {
   });
 }
 
-function openPlayer(vid, startTime, captionText, { scroll = true, exactStart = false } = {}) {
-  const meta = currentMeta[vid];
-  const segments = currentSegments[vid] || [];
+function loadAnalyticsData() {
+  if (analyticsDataCache) return Promise.resolve(analyticsDataCache);
+  if (analyticsDataPromise) return analyticsDataPromise;
+  analyticsDataPromise = fetch('analytics.json?v=' + Date.now())
+    .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then(data => {
+      analyticsDataCache = data;
+      // Refresh standout strips & list row tags once analytics.json loads
+      if (!playerDock.hidden && activePlayback) {
+        renderPlayerStandouts(activePlayback.vid);
+      }
+      if (!analyticsMode && !resultsSection.hidden) {
+        renderResultsList();
+      }
+      return data;
+    })
+    .catch(err => {
+      analyticsDataPromise = null;
+      throw err;
+    });
+  return analyticsDataPromise;
+}
+
+function renderStandoutStrip(container, vid, { showInspectLink = true, activeWord = null, onWordClick = null } = {}) {
+  if (!container) return;
+  const standouts = analyticsDataCache && analyticsDataCache.vodStandouts && analyticsDataCache.vodStandouts[vid];
+  container.replaceChildren();
+  if ((!standouts || standouts.length === 0) && !showInspectLink) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+
+  if (standouts && standouts.length > 0) {
+    const label = document.createElement('span');
+    label.className = 'standout-label';
+    label.textContent = 'Standout words:';
+    label.title = 'Most unusually frequent words in this VOD vs the surrounding ±15 VODs';
+    container.append(label);
+
+    for (const [word, count] of standouts) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'standout-pill';
+      if (activeWord && activeWord === word) pill.classList.add('active');
+      pill.title = onWordClick
+        ? `Show timeline of "${word}" in this video (${count} mentions)`
+        : `Search "${word}" (${count} mentions in this VOD)`;
+      pill.textContent = word;
+      const cnt = document.createElement('span');
+      cnt.className = 'standout-cnt';
+      cnt.textContent = String(count);
+      pill.append(cnt);
+      pill.addEventListener('click', e => {
+        e.stopPropagation();
+        if (onWordClick) onWordClick(word);
+        else doSearch(word);
+      });
+      container.append(pill);
+    }
+  }
+
+  if (showInspectLink) {
+    const inspectBtn = document.createElement('button');
+    inspectBtn.type = 'button';
+    inspectBtn.className = 'standout-inspect-btn';
+    inspectBtn.textContent = 'VOD analytics \u2192';
+    inspectBtn.title = 'Open WPM pacing & standout analytics for this VOD';
+    inspectBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      doOpenAnalytics(vid, true);
+    });
+    container.append(inspectBtn);
+  }
+}
+
+function renderPlayerStandouts(vid) {
+  renderStandoutStrip(playerStandouts, vid, {
+    showInspectLink: !analyticsMode,
+    activeWord: playerFocusWord,
+    onWordClick: word => togglePlayerStandoutWord(vid, word),
+  });
+}
+
+function renderPlayerTimelineAndTimestamps(vid, rawStart, duration, segments, metaOverride) {
+  renderPlayerScrubber(vid, rawStart, duration, segments);
+
+  if (playerScrubberHint) {
+    if (playerFocusWord) {
+      playerScrubberHint.textContent = `Timeline for "${playerFocusWord}" (${segments.length} mention${segments.length !== 1 ? 's' : ''} in this video)`;
+    } else if (segments.length > 0 && currentWord && !analyticsMode) {
+      playerScrubberHint.textContent = `Timeline for "${currentWord}" (${segments.length} mention${segments.length !== 1 ? 's' : ''}) \u00B7 click to jump`;
+    } else {
+      playerScrubberHint.textContent = 'Click anywhere on timeline to jump';
+    }
+  }
+
+  playerTimestamps.replaceChildren();
+  playerTimestamps.hidden = segments.length === 0;
+  segments.forEach(([segStart, segText]) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = formatTimestamp(segStart);
+    btn.title = decodeCaptionText(segText);
+    if (Number(segStart) === rawStart) btn.classList.add('active');
+    btn.addEventListener('click', () => openPlayer(vid, segStart, segText, {
+      scroll: false,
+      keepFocus: true,
+      metaOverride,
+    }));
+    playerTimestamps.append(btn);
+  });
+}
+
+async function togglePlayerStandoutWord(vid, word) {
+  if (!activePlayback || activePlayback.vid !== vid) return;
+
+  if (playerFocusWord === word) {
+    playerFocusWord = null;
+    playerFocusSegments = null;
+    renderPlayerStandouts(vid);
+    const baseSegs = getActivePlayerSegments(vid);
+    renderPlayerTimelineAndTimestamps(vid, activePlayback.startTime, activePlayback.duration, baseSegs, activePlayback.meta);
+    return;
+  }
+
+  playerFocusWord = word;
+  playerFocusSegments = [];
+  renderPlayerStandouts(vid);
+  if (playerScrubberHint) {
+    playerScrubberHint.textContent = `Loading "${word}" timeline for this video...`;
+  }
+
+  const cacheKey = `${vid}:${word}`;
+  try {
+    let segs = videoWordCache.get(cacheKey);
+    if (!segs) {
+      const res = await fetch(`${HOST}/api/video/${encodeURIComponent(vid)}/word/${encodeURIComponent(word)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      segs = data.segments || [];
+      videoWordCache.set(cacheKey, segs);
+    }
+    if (!activePlayback || activePlayback.vid !== vid || playerFocusWord !== word) return;
+    playerFocusSegments = segs;
+    renderPlayerTimelineAndTimestamps(vid, activePlayback.startTime, activePlayback.duration, segs, activePlayback.meta);
+  } catch (err) {
+    console.error('Failed to load in-video word timeline:', err);
+    if (playerScrubberHint) {
+      playerScrubberHint.textContent = `Could not load "${word}" mentions for this video`;
+    }
+  }
+}
+
+function openPlayer(vid, startTime, captionText, { scroll = true, exactStart = false, metaOverride = null, keepFocus = false } = {}) {
+  const isSameVideo = Boolean(activePlayback && activePlayback.vid === vid);
+  if (!isSameVideo || !keepFocus) {
+    playerFocusWord = null;
+    playerFocusSegments = null;
+  }
+
+  const meta = metaOverride || (isSameVideo && activePlayback.meta) || currentMeta[vid] || (allVideosCache && allVideosCache.meta && allVideosCache.meta[vid]);
+  const segments = getActivePlayerSegments(vid);
   const duration = Number(meta && meta.duration) || (segments.length ? Number(segments[segments.length - 1][0]) || 0 : 0);
   const rawStart = Math.max(0, Math.floor(Number(startTime) || 0));
   const t = exactStart ? rawStart : Math.max(0, rawStart - 3);
 
-  activePlayback = { vid, startTime: rawStart, duration };
+  activePlayback = { vid, startTime: rawStart, duration, meta };
   playerDock.hidden = false;
 
   mountOrSeekPlayer(vid, t);
-  renderPlayerScrubber(vid, rawStart, duration, segments);
+  renderPlayerTimelineAndTimestamps(vid, rawStart, duration, segments, meta);
 
   playerTitle.textContent = meta ? meta.title : vid;
   playerTitle.href = `https://www.youtube.com/watch?v=${vid}&t=${t}`;
   if (meta) {
-    const metaParts = [formatDate(meta.upload_date)];
+    const metaParts = [formatDate(meta.upload_date || meta.date)];
     if (meta.duration) metaParts.push(formatDuration(meta.duration));
     if (meta.wpm) metaParts.push(formatWpm(meta.wpm));
-    playerDate.textContent = metaParts.join(' \u00B7 ');
+    playerDate.textContent = metaParts.filter(Boolean).join(' \u00B7 ');
   } else {
     playerDate.textContent = '';
   }
   playerExtLink.href = `https://www.youtube.com/watch?v=${vid}&t=${t}`;
+  renderPlayerStandouts(vid);
 
+  const highlightTerm = playerFocusWord || (!analyticsMode ? currentWord : '');
   if (captionText) {
     playerCaption.hidden = false;
-    const highlightRegex = currentWord ? new RegExp(`(${escapeRegExp(currentWord)})`, 'gi') : null;
+    const highlightRegex = highlightTerm ? new RegExp(`(${escapeRegExp(highlightTerm)})`, 'gi') : null;
     playerCaption.replaceChildren();
     const tsSpan = document.createElement('span');
     tsSpan.className = 'seg-time';
@@ -501,18 +692,6 @@ function openPlayer(vid, startTime, captionText, { scroll = true, exactStart = f
     playerCaption.hidden = true;
   }
 
-  playerTimestamps.replaceChildren();
-  playerTimestamps.hidden = segments.length === 0;
-  segments.forEach(([segStart, segText]) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.textContent = formatTimestamp(segStart);
-    btn.title = decodeCaptionText(segText);
-    if (Number(segStart) === rawStart) btn.classList.add('active');
-    btn.addEventListener('click', () => openPlayer(vid, segStart, segText, { scroll: false }));
-    playerTimestamps.append(btn);
-  });
-
   syncPlayingRowHighlight();
   if (scroll) {
     playerDock.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -521,6 +700,8 @@ function openPlayer(vid, startTime, captionText, { scroll = true, exactStart = f
 
 function closePlayer() {
   activePlayback = null;
+  playerFocusWord = null;
+  playerFocusSegments = null;
   playerDock.hidden = true;
   destroyYtPlayer();
   syncPlayingRowHighlight();
@@ -748,10 +929,34 @@ function buildVideoRow(entry, highlightRegex, maxHits) {
     }
   });
 
+  const titleCell = document.createElement('div');
+  titleCell.className = 'video-title-cell';
+
   const titleSpan = document.createElement('span');
   titleSpan.className = 'video-title';
   titleSpan.title = meta.title;
   titleSpan.textContent = meta.title;
+  titleCell.append(titleSpan);
+
+  const standouts = analyticsDataCache && analyticsDataCache.vodStandouts && analyticsDataCache.vodStandouts[vid];
+  if (standouts && standouts.length > 0) {
+    const tagsEl = document.createElement('div');
+    tagsEl.className = 'video-row-tags';
+    for (const [word, count] of standouts.slice(0, 5)) {
+      const tag = document.createElement('button');
+      tag.type = 'button';
+      tag.className = 'row-tag';
+      tag.textContent = word;
+      tag.title = `Open timeline of "${word}" in this video (${count} mentions)`;
+      tag.addEventListener('click', e => {
+        e.stopPropagation();
+        openPlayer(vid, 0, '', { exactStart: true });
+        togglePlayerStandoutWord(vid, word);
+      });
+      tagsEl.append(tag);
+    }
+    titleCell.append(tagsEl);
+  }
 
   const duration = Number(meta.duration) || (segments.length ? Number(segments[segments.length - 1][0]) || 0 : 0);
   const timelineEl = document.createElement('div');
@@ -808,7 +1013,7 @@ function buildVideoRow(entry, highlightRegex, maxHits) {
     hitsCell.append(badge, barTrack);
   }
 
-  header.append(chevron, thumbBtn, titleSpan, timelineEl, lengthStat, wpmStat, dateEl, hitsCell);
+  header.append(chevron, thumbBtn, titleCell, timelineEl, lengthStat, wpmStat, dateEl, hitsCell);
   header.addEventListener('click', () => {
     if (browseAllMode) {
       openPlayer(vid, 0, '', { exactStart: true });
@@ -832,6 +1037,11 @@ function buildVideoRow(entry, highlightRegex, maxHits) {
   if (isRowExpanded) {
     const segWrap = document.createElement('div');
     segWrap.className = 'segments-wrap';
+
+    const standoutRow = document.createElement('div');
+    standoutRow.className = 'standout-strip row-standout-strip';
+    renderStandoutStrip(standoutRow, vid, { showInspectLink: true });
+    if (!standoutRow.hidden) segWrap.append(standoutRow);
 
     const segList = document.createElement('div');
     segList.className = 'segments-list';
@@ -1308,7 +1518,10 @@ function renderChart(labelName, segments, meta, dateRange) {
 /* View mode helpers */
 function syncModeUI() {
   resultsSection.classList.toggle('mode-all', browseAllMode);
-  allVodsBtn.classList.toggle('active', browseAllMode);
+  allVodsBtn.classList.toggle('active', browseAllMode && !analyticsMode);
+  analyticsBtn.classList.toggle('active', analyticsMode);
+  analyticsView.hidden = !analyticsMode;
+  suggestionsBar.hidden = analyticsMode;
   expandAllBtn.hidden = browseAllMode;
   filterInput.placeholder = browseAllMode ? 'Filter titles...' : 'Filter titles or captions...';
   if (browseAllMode && sortKey === 'hits') {
@@ -1316,6 +1529,32 @@ function syncModeUI() {
     sortDir = 'desc';
   }
   syncSortHeaderUI();
+}
+
+function exitAnalyticsMode() {
+  if (!analyticsMode) return;
+  analyticsMode = false;
+  syncModeUI();
+}
+
+function doOpenAnalytics(vid = '', updateUrl = true, tab = '') {
+  if (activeSearchController) activeSearchController.abort();
+  spinner.classList.remove('active');
+  searchContainer.classList.remove('loading');
+
+  analyticsMode = true;
+  browseAllMode = false;
+  const resolvedTab = tab || (vid ? 'spotlight' : '');
+  if (updateUrl) setUrlParams({ view: 'analytics', tab: resolvedTab, vid });
+
+  chartPanel.hidden = true;
+  resultsSection.hidden = true;
+  infoMessage.hidden = true;
+  syncModeUI();
+
+  if (window.SqueexAnalytics && typeof window.SqueexAnalytics.open === 'function') {
+    window.SqueexAnalytics.open(vid, resolvedTab);
+  }
 }
 
 function handleSearchResponse(parsed) {
@@ -1400,6 +1639,7 @@ function syncClearBtn() {
 }
 
 function doBrowseAll(updateUrl = true) {
+  exitAnalyticsMode();
   if (updateUrl) setUrlParams({ view: 'all' });
   if (activeSearchController) activeSearchController.abort();
   activeSearchController = new AbortController();
@@ -1429,6 +1669,7 @@ function doSearch(term, updateUrl = true) {
     return;
   }
 
+  exitAnalyticsMode();
   if (updateUrl) setUrlParams({ q: trimmed });
   if (activeSearchController) activeSearchController.abort();
   activeSearchController = new AbortController();
@@ -1451,20 +1692,50 @@ function doSearch(term, updateUrl = true) {
     });
 }
 
-/* URL params */
+/* URL params & browser history */
 function getUrlParams() {
   const p = new URLSearchParams(window.location.search);
-  return { q: p.get('q') || '', view: p.get('view') || '' };
+  return {
+    q: p.get('q') || '',
+    view: p.get('view') || '',
+    tab: p.get('tab') || '',
+    vid: p.get('vid') || '',
+  };
 }
 
-function setUrlParams({ q = '', view = '' }) {
+function setUrlParams({ q = '', view = '', tab = '', vid = '' }, { replace = false } = {}) {
   const url = new URL(window.location);
   url.searchParams.delete('q');
   url.searchParams.delete('view');
+  url.searchParams.delete('tab');
+  url.searchParams.delete('vid');
   if (q) url.searchParams.set('q', q);
-  else if (view) url.searchParams.set('view', view);
-  window.history.replaceState(null, '', url);
+  else if (view) {
+    url.searchParams.set('view', view);
+    if (tab && tab !== 'eras') url.searchParams.set('tab', tab);
+    if (vid) url.searchParams.set('vid', vid);
+  }
+  if (url.href === window.location.href) return;
+  if (replace) {
+    window.history.replaceState({ q, view, tab, vid }, '', url);
+  } else {
+    window.history.pushState({ q, view, tab, vid }, '', url);
+  }
 }
+
+window.addEventListener('popstate', () => {
+  const { q, view, tab, vid } = getUrlParams();
+  if (!playerDock.hidden) closePlayer();
+  if (view === 'analytics') {
+    doOpenAnalytics(vid, false, tab);
+  } else if (view === 'all') {
+    doBrowseAll(false);
+  } else if (q) {
+    doSearch(q, false);
+  } else {
+    doBrowseAll(false);
+  }
+});
 
 /* Event wiring */
 input.addEventListener('input', syncClearBtn);
@@ -1481,6 +1752,7 @@ clearBtn.addEventListener('click', () => {
 });
 
 allVodsBtn.addEventListener('click', () => doBrowseAll(true));
+analyticsBtn.addEventListener('click', () => doOpenAnalytics('', true));
 
 randomBtn.addEventListener('click', () => {
   if (randomPool.length === 0) return;
@@ -1598,16 +1870,25 @@ function renderAllSuggestions(pills, trending, phrases) {
 
 function initSearch(randomWords) {
   randomPool = (randomWords && randomWords.length > 0) ? randomWords : FALLBACK_RANDOM;
-  const { q, view } = getUrlParams();
-  if (view === 'all') {
+  const { q, view, tab, vid } = getUrlParams();
+  if (view === 'analytics') {
+    setUrlParams({ view: 'analytics', tab: tab || (vid ? 'spotlight' : 'eras'), vid }, { replace: true });
+    doOpenAnalytics(vid, false, tab);
+  } else if (view === 'all') {
+    setUrlParams({ view: 'all' }, { replace: true });
     doBrowseAll(false);
   } else if (!q || q === 'random') {
     const initial = randomPool[Math.floor(Math.random() * randomPool.length)];
+    setUrlParams({ q: initial }, { replace: true });
     doSearch(initial, false);
   } else {
+    setUrlParams({ q }, { replace: true });
     doSearch(q, false);
   }
 }
+
+// Preload analytics.json quietly so standout word pills appear in expanded rows & player
+loadAnalyticsData().catch(() => {});
 
 fetch('suggestions.json?v=' + Date.now())
   .then(r => (r.ok ? r.json() : Promise.reject()))
@@ -1632,7 +1913,26 @@ function applyTheme(mode) {
     document.body.classList.toggle('dark', mode === 'dark');
   }
   updateChartColors();
+  if (window.SqueexAnalytics && typeof window.SqueexAnalytics.onThemeChange === 'function') {
+    window.SqueexAnalytics.onThemeChange();
+  }
 }
+
+window.SqueexApp = {
+  HOST,
+  doSearch,
+  doOpenAnalytics,
+  openPlayer,
+  fetchSearch,
+  fetchAllVideos,
+  loadAnalyticsData,
+  setUrlParams,
+  formatDate,
+  formatDuration,
+  formatTimestamp,
+  formatWpm,
+  getChartColors,
+};
 
 themeBtns.forEach(btn => btn.addEventListener('click', () => applyTheme(btn.dataset.theme)));
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
