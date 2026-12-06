@@ -42,6 +42,7 @@ const playerTitle = qs('#player-title');
 const playerDate = qs('#player-date');
 const playerExtLink = qs('#player-ext-link');
 const playerCloseBtn = qs('#player-close-btn');
+const speedBtns = qsa('#speed-buttons button');
 const playerCaption = qs('#player-caption');
 const playerTimestamps = qs('#player-timestamps');
 
@@ -83,6 +84,13 @@ let expandedVideos = new Set();
 let fullyExpandedSegments = new Set();
 let randomPool = [];
 let activePlayback = null; // { vid, startTime, duration }
+let ytApiPromise = null;
+let ytPlayer = null;
+let ytPlayerVid = null;
+let ytPlayerReady = false;
+let playerMountSeq = 0;
+let playbackSpeed = Number(localStorage.getItem('playbackSpeed')) || 1;
+if (![1, 1.25, 1.5, 1.75, 2].includes(playbackSpeed)) playbackSpeed = 1;
 
 /* Formatting helpers */
 const dateFormatter = new Intl.DateTimeFormat('en-US', {
@@ -319,6 +327,133 @@ playerScrubber.addEventListener('click', e => {
   }
 });
 
+/* YouTube IFrame API loader + persistent playback speed */
+function loadYouTubeApi() {
+  if (window.YT && window.YT.Player) return Promise.resolve();
+  if (ytApiPromise) return ytApiPromise;
+  ytApiPromise = new Promise((resolve, reject) => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (typeof prev === 'function') prev();
+      resolve();
+    };
+    const s = document.createElement('script');
+    s.src = 'https://www.youtube.com/iframe_api';
+    s.async = true;
+    s.onerror = () => reject(new Error('Failed to load YouTube IFrame API'));
+    document.head.append(s);
+  });
+  return ytApiPromise;
+}
+
+function syncSpeedUI() {
+  speedBtns.forEach(btn => {
+    btn.classList.toggle('active', Number(btn.dataset.speed) === playbackSpeed);
+  });
+}
+
+function applyPlaybackSpeed(rate) {
+  playbackSpeed = rate;
+  localStorage.setItem('playbackSpeed', String(rate));
+  syncSpeedUI();
+  if (ytPlayer && ytPlayerReady) {
+    try {
+      ytPlayer.setPlaybackRate(playbackSpeed);
+    } catch {
+      // Ignore if player is mid-transition
+    }
+  }
+}
+
+speedBtns.forEach(btn => {
+  btn.addEventListener('click', () => applyPlaybackSpeed(Number(btn.dataset.speed)));
+});
+syncSpeedUI();
+
+function destroyYtPlayer() {
+  playerMountSeq += 1;
+  ytPlayerReady = false;
+  ytPlayerVid = null;
+  if (ytPlayer) {
+    try {
+      ytPlayer.destroy();
+    } catch {
+      // Ignore destroy errors
+    }
+    ytPlayer = null;
+  }
+  playerFrameWrap.replaceChildren();
+}
+
+function mountOrSeekPlayer(vid, startSec) {
+  // Fast in-place seek if same video is already mounted & ready
+  if (ytPlayer && ytPlayerReady && ytPlayerVid === vid) {
+    try {
+      ytPlayer.seekTo(startSec, true);
+      ytPlayer.setPlaybackRate(playbackSpeed);
+      ytPlayer.playVideo();
+      return;
+    } catch {
+      // Fall through to clean remount
+    }
+  }
+
+  destroyYtPlayer();
+  const seq = playerMountSeq;
+  const hostEl = document.createElement('div');
+  hostEl.id = 'player-iframe';
+  playerFrameWrap.replaceChildren(hostEl);
+
+  loadYouTubeApi().then(() => {
+    if (seq !== playerMountSeq) return; // Superseded by another click or close
+    ytPlayerVid = vid;
+    ytPlayer = new window.YT.Player(hostEl, {
+      videoId: vid,
+      playerVars: {
+        start: startSec,
+        autoplay: 1,
+        rel: 0,
+        playsinline: 1,
+        origin: window.location.origin,
+      },
+      events: {
+        onReady: e => {
+          if (seq !== playerMountSeq) return;
+          ytPlayerReady = true;
+          try {
+            e.target.setPlaybackRate(playbackSpeed);
+            e.target.playVideo();
+          } catch {
+            // Ignore autoplay restriction if any
+          }
+        },
+        onStateChange: e => {
+          if (seq !== playerMountSeq) return;
+          if (e.data === window.YT.PlayerState.PLAYING) {
+            try {
+              if (e.target.getPlaybackRate() !== playbackSpeed) {
+                e.target.setPlaybackRate(playbackSpeed);
+              }
+            } catch {
+              // Ignore
+            }
+          }
+        },
+      },
+    });
+  }).catch(() => {
+    if (seq !== playerMountSeq) return;
+    // Fallback to direct iframe if API script is blocked
+    const iframe = document.createElement('iframe');
+    iframe.id = 'player-iframe';
+    iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+    iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
+    iframe.allowFullscreen = true;
+    iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(vid)}?start=${startSec}&autoplay=1&rel=0`;
+    playerFrameWrap.replaceChildren(iframe);
+  });
+}
+
 function openPlayer(vid, startTime, captionText, { scroll = true, exactStart = false } = {}) {
   const meta = currentMeta[vid];
   const segments = currentSegments[vid] || [];
@@ -329,15 +464,7 @@ function openPlayer(vid, startTime, captionText, { scroll = true, exactStart = f
   activePlayback = { vid, startTime: rawStart, duration };
   playerDock.hidden = false;
 
-  const iframe = document.createElement('iframe');
-  iframe.id = 'player-iframe';
-  iframe.title = meta ? meta.title : 'YouTube video player';
-  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-  iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
-  iframe.allowFullscreen = true;
-  iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(vid)}?start=${t}&autoplay=1&rel=0`;
-  playerFrameWrap.replaceChildren(iframe);
-
+  mountOrSeekPlayer(vid, t);
   renderPlayerScrubber(vid, rawStart, duration, segments);
 
   playerTitle.textContent = meta ? meta.title : vid;
@@ -395,7 +522,7 @@ function openPlayer(vid, startTime, captionText, { scroll = true, exactStart = f
 function closePlayer() {
   activePlayback = null;
   playerDock.hidden = true;
-  playerFrameWrap.replaceChildren();
+  destroyYtPlayer();
   syncPlayingRowHighlight();
 }
 

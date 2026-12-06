@@ -105,7 +105,16 @@
 		<section id="player-dock" hidden>
 			<div id="player-bar">
 				<button id="player-close-btn" type="button" aria-label="Close player" title="Close (Esc)">&times;</button>
-				<a id="player-ext-link" href="" target="_blank" rel="noopener noreferrer" title="Open on YouTube">YouTube &#8599;</a>
+				<div id="player-bar-right">
+					<div id="speed-buttons" role="group" aria-label="Playback speed" title="Playback speed (saved automatically)">
+						<button data-speed="1" type="button" class="active">1&times;</button>
+						<button data-speed="1.25" type="button">1.25&times;</button>
+						<button data-speed="1.5" type="button">1.5&times;</button>
+						<button data-speed="1.75" type="button">1.75&times;</button>
+						<button data-speed="2" type="button">2&times;</button>
+					</div>
+					<a id="player-ext-link" href="" target="_blank" rel="noopener noreferrer" title="Open on YouTube">YouTube &#8599;</a>
+				</div>
 			</div>
 			<div id="player-frame-wrap"></div>
 			<div id="player-meta">
