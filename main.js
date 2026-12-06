@@ -220,8 +220,10 @@ const hoverDatePlugin = {
   },
 };
 
-ctx.addEventListener('dblclick', () => {
+ctx.addEventListener('dblclick', e => {
   if (!chart) return;
+  e.preventDefault();
+  e.stopPropagation();
   resetZoom();
 }, true);
 
@@ -896,7 +898,7 @@ function updateChartHint(unit) {
   chartHint.append(pill, tip);
 }
 
-function applyBucketUnit(unit) {
+function applyBucketUnit(unit, shouldUpdate = true) {
   if (!chart || unit === currentBucketUnit) return;
   currentBucketUnit = unit;
   chartBuckets = buildBuckets(currentSegments, currentMeta, unit);
@@ -907,7 +909,7 @@ function applyBucketUnit(unit) {
   ds.borderRadius = st.borderRadius;
   ds.borderWidth = st.borderWidth;
   updateChartHint(unit);
-  chart.update('none');
+  if (shouldUpdate) chart.update('none');
 }
 
 function jumpToVideos(videoIds) {
@@ -940,28 +942,38 @@ function jumpToVideos(videoIds) {
 function onChartRangeChanged() {
   if (!chart) return;
   const xScale = chart.scales.x;
-  activeRangeMin = xScale.min;
-  activeRangeMax = xScale.max;
   const fullMin = chartGlobalMin ? chartGlobalMin.getTime() : 0;
   const fullMax = chartGlobalMax ? chartGlobalMax.getTime() : 0;
-  isZoomed = (activeRangeMin > fullMin + 86400000) || (activeRangeMax < fullMax - 86400000);
-  resetZoomBtn.hidden = !isZoomed;
-  applyBucketUnit(chooseBucketUnit(activeRangeMin, activeRangeMax));
+  const zoomedNow = (xScale.min > fullMin + 86400000) || (xScale.max < fullMax - 86400000);
+  if (!zoomedNow) {
+    resetZoom();
+    return;
+  }
+  activeRangeMin = xScale.min;
+  activeRangeMax = xScale.max;
+  isZoomed = true;
+  resetZoomBtn.hidden = false;
+  applyBucketUnit(chooseBucketUnit(activeRangeMin, activeRangeMax), true);
   visibleLimit = PAGE_SIZE;
   renderResultsList();
 }
 
 function resetZoom() {
   if (!chart) return;
-  chart.resetZoom();
   activeRangeMin = null;
   activeRangeMax = null;
   isZoomed = false;
   resetZoomBtn.hidden = true;
   rangeBtns.forEach(b => b.classList.toggle('active', b.dataset.range === 'all'));
   if (chartGlobalMin && chartGlobalMax) {
-    applyBucketUnit(chooseBucketUnit(chartGlobalMin.getTime(), chartGlobalMax.getTime()));
+    const fullMin = chartGlobalMin.getTime();
+    const fullMax = chartGlobalMax.getTime();
+    applyBucketUnit(chooseBucketUnit(fullMin, fullMax), false);
+    chart.options.scales.x.min = fullMin;
+    chart.options.scales.x.max = fullMax;
   }
+  chart.resetZoom('none');
+  chart.update('none');
   visibleLimit = PAGE_SIZE;
   renderResultsList();
 }
@@ -978,7 +990,10 @@ function setChartRange(range) {
   if (range === '3m') min.setMonth(min.getMonth() - 3);
   else if (range === '6m') min.setMonth(min.getMonth() - 6);
   else if (range === '1y') min.setFullYear(min.getFullYear() - 1);
-  chart.zoomScale('x', { min: min.getTime(), max: max.getTime() });
+  const minMs = Math.max(chartGlobalMin.getTime(), min.getTime());
+  const maxMs = max.getTime();
+  applyBucketUnit(chooseBucketUnit(minMs, maxMs), false);
+  chart.zoomScale('x', { min: minMs, max: maxMs }, 'none');
   onChartRangeChanged();
 }
 
@@ -1111,8 +1126,8 @@ function renderChart(labelName, segments, meta, dateRange) {
       scales: {
         x: {
           type: 'time',
-          min: globalMin,
-          max: globalMax,
+          min: globalMin.getTime(),
+          max: globalMax.getTime(),
           time: {
             unit: 'month',
             displayFormats: { month: 'MMM yyyy' },
@@ -1368,13 +1383,13 @@ shareBtn.addEventListener('click', async () => {
 resetZoomBtn.addEventListener('click', resetZoom);
 zoomInBtn.addEventListener('click', () => {
   if (!chart) return;
-  chart.zoom(1.6);
+  chart.zoom(1.35, 'none');
   rangeBtns.forEach(b => b.classList.remove('active'));
   onChartRangeChanged();
 });
 zoomOutBtn.addEventListener('click', () => {
   if (!chart) return;
-  chart.zoom(0.625);
+  chart.zoom(0.74, 'none');
   rangeBtns.forEach(b => b.classList.remove('active'));
   onChartRangeChanged();
 });
