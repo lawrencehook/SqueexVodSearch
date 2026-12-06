@@ -2,7 +2,7 @@
 const HOST = 'https://server.lawrencehook.com/SqueexVodSearch';
 
 const PAGE_SIZE = 40;
-const INITIAL_SEGMENTS_PER_VIDEO = 5;
+const SEGMENTS_PER_EXPANDED_VIDEO = 12;
 
 /* DOM refs */
 const qs = (q, r = document) => r.querySelector(q);
@@ -65,6 +65,7 @@ let currentFilter = '';
 let visibleLimit = PAGE_SIZE;
 let allExpanded = false;
 let expandedVideos = new Set();
+let fullyExpandedSegments = new Set();
 let randomPool = [];
 let activePlayback = null; // { vid, startTime }
 
@@ -89,6 +90,17 @@ function formatTimestamp(seconds) {
   const s = total % 60;
   const pad = n => String(n).padStart(2, '0');
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+function formatSpread(segments) {
+  if (!segments || segments.length < 2) return '\u2014';
+  const first = Number(segments[0][0]) || 0;
+  const last = Number(segments[segments.length - 1][0]) || 0;
+  const diff = Math.max(0, Math.floor(last - first));
+  if (diff < 60) return `${diff}s`;
+  const h = Math.floor(diff / 3600);
+  const m = Math.floor((diff % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
 function escapeRegExp(str) {
@@ -158,10 +170,10 @@ const hoverDatePlugin = {
     const c = chartInstance.ctx;
     const colors = getChartColors();
     c.save();
-    c.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
     c.fillStyle = colors.text;
     c.textAlign = 'center';
-    c.fillText(label, hoverDateX, chartInstance.chartArea.bottom + 13);
+    c.fillText(label, hoverDateX, chartInstance.chartArea.bottom + 14);
     c.restore();
   },
 };
@@ -171,16 +183,22 @@ ctx.addEventListener('dblclick', () => {
   resetZoom();
 }, true);
 
-/* Suggestions horizontal scroll */
+/* Suggestions horizontal scroll (fixed non-overlapping arrows + vertical mouse wheel scrolls horizontally) */
 function updateSuggestionsScroll() {
   const { scrollLeft, scrollWidth, clientWidth } = suggestionsEl;
-  sugLeftBtn.classList.toggle('visible', scrollLeft > 2);
-  sugRightBtn.classList.toggle('visible', scrollLeft + clientWidth < scrollWidth - 2);
+  sugLeftBtn.disabled = scrollLeft <= 1;
+  sugRightBtn.disabled = scrollLeft + clientWidth >= scrollWidth - 1;
 }
 
-sugLeftBtn.addEventListener('click', () => suggestionsEl.scrollBy({ left: -240, behavior: 'smooth' }));
-sugRightBtn.addEventListener('click', () => suggestionsEl.scrollBy({ left: 240, behavior: 'smooth' }));
+sugLeftBtn.addEventListener('click', () => suggestionsEl.scrollBy({ left: -260, behavior: 'smooth' }));
+sugRightBtn.addEventListener('click', () => suggestionsEl.scrollBy({ left: 260, behavior: 'smooth' }));
 suggestionsEl.addEventListener('scroll', updateSuggestionsScroll);
+suggestionsEl.addEventListener('wheel', e => {
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    e.preventDefault();
+    suggestionsEl.scrollLeft += e.deltaY;
+  }
+}, { passive: false });
 new ResizeObserver(updateSuggestionsScroll).observe(suggestionsEl);
 
 /* Inline YouTube Player */
@@ -202,7 +220,7 @@ function openPlayer(vid, startTime, captionText) {
   playerCaption.replaceChildren();
   const tsSpan = document.createElement('span');
   tsSpan.className = 'seg-time';
-  tsSpan.style.marginRight = '8px';
+  tsSpan.style.marginRight = '10px';
   tsSpan.textContent = formatTimestamp(startTime);
   playerCaption.append(tsSpan);
   appendHighlightedText(playerCaption, captionText || '', highlightRegex);
@@ -212,7 +230,7 @@ function openPlayer(vid, startTime, captionText) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = formatTimestamp(segStart);
-    btn.title = segText;
+    btn.title = decodeCaptionText(segText);
     if (Number(segStart) === Number(startTime)) btn.classList.add('active');
     btn.addEventListener('click', () => openPlayer(vid, segStart, segText));
     playerTimestamps.append(btn);
@@ -256,7 +274,7 @@ function getFilteredSortedEntries() {
       const titleHit = (m.title || '').toLowerCase().includes(filterLower);
       const matchingSegs = titleHit
         ? vidSegments
-        : vidSegments.filter(([, text]) => text.toLowerCase().includes(filterLower));
+        : vidSegments.filter(([, text]) => decodeCaptionText(text).toLowerCase().includes(filterLower));
       if (!titleHit && matchingSegs.length === 0) continue;
       entries.push({ vid, meta: m, ts, segments: matchingSegs });
     } else {
@@ -319,21 +337,30 @@ function updateStats(entries) {
   statsUpdated.textContent = currentUpdatedAt ? `Updated ${formatDate(currentUpdatedAt)}` : '';
 }
 
-function buildVideoRow(entry, highlightRegex) {
+function buildVideoRow(entry, highlightRegex, maxHits) {
   const { vid, meta, segments } = entry;
+  const isRowExpanded = allExpanded || expandedVideos.has(vid);
+
   const row = document.createElement('article');
-  row.className = 'video-row';
+  row.className = 'video-row' + (isRowExpanded ? ' expanded' : '');
   row.dataset.videoId = vid;
   row.dataset.uploadDate = String(entry.ts);
 
+  // Collapsed/expandable table header row
   const header = document.createElement('div');
   header.className = 'video-row-header';
+  header.setAttribute('role', 'button');
+  header.setAttribute('aria-expanded', String(isRowExpanded));
 
-  // Compact 16:9 thumbnail button (plays first hit inline)
+  const chevron = document.createElement('span');
+  chevron.className = 'row-chevron';
+  chevron.textContent = '\u25B8';
+
+  // Thumbnail button plays first hit in the internal player (never opens YouTube)
   const thumbBtn = document.createElement('button');
   thumbBtn.type = 'button';
   thumbBtn.className = 'thumb-btn';
-  thumbBtn.title = 'Play first mention inline';
+  thumbBtn.title = 'Play first mention in inline player';
   const img = document.createElement('img');
   img.src = `https://img.youtube.com/vi/${vid}/mqdefault.jpg`;
   img.alt = '';
@@ -343,86 +370,118 @@ function buildVideoRow(entry, highlightRegex) {
   playOverlay.className = 'thumb-play';
   playOverlay.textContent = '\u25B6';
   thumbBtn.append(img, playOverlay);
-  thumbBtn.addEventListener('click', () => {
+  thumbBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    expandedVideos.add(vid);
     const first = segments[0];
     if (first) openPlayer(vid, first[0], first[1]);
+    renderResultsList();
   });
 
-  const titleLink = document.createElement('a');
-  titleLink.className = 'video-title';
-  titleLink.href = `https://www.youtube.com/watch?v=${vid}`;
-  titleLink.target = '_blank';
-  titleLink.rel = 'noopener noreferrer';
-  titleLink.title = meta.title;
-  titleLink.textContent = meta.title;
+  // Title is plain text — clicking the row expands details instead of leaving the page
+  const titleSpan = document.createElement('span');
+  titleSpan.className = 'video-title';
+  titleSpan.title = meta.title;
+  titleSpan.textContent = meta.title;
 
-  const metaRight = document.createElement('div');
-  metaRight.className = 'video-meta-right';
+  const firstStat = document.createElement('span');
+  firstStat.className = 'col-stat stat-first';
+  firstStat.textContent = segments.length > 0 ? formatTimestamp(segments[0][0]) : '\u2014';
+
+  const spanStat = document.createElement('span');
+  spanStat.className = 'col-stat stat-span';
+  spanStat.textContent = formatSpread(segments);
 
   const dateEl = document.createElement('span');
-  dateEl.className = 'upload-date';
+  dateEl.className = 'col-stat stat-date';
   dateEl.textContent = formatDate(meta.upload_date);
 
+  const hitsCell = document.createElement('div');
+  hitsCell.className = 'hits-cell';
   const badge = document.createElement('span');
   badge.className = 'mention-badge';
   badge.textContent = `${segments.length}\u00D7`;
   badge.title = `${segments.length} mention${segments.length !== 1 ? 's' : ''}`;
+  const barTrack = document.createElement('div');
+  barTrack.className = 'hits-bar-track';
+  const barFill = document.createElement('div');
+  barFill.className = 'hits-bar-fill';
+  const pct = maxHits > 0 ? Math.max(8, Math.round((segments.length / maxHits) * 100)) : 0;
+  barFill.style.width = `${pct}%`;
+  barTrack.append(barFill);
+  hitsCell.append(badge, barTrack);
 
-  metaRight.append(dateEl, badge);
-  header.append(thumbBtn, titleLink, metaRight);
-
-  // Segments list
-  const segList = document.createElement('div');
-  segList.className = 'segments-list';
-
-  const isExpanded = allExpanded || expandedVideos.has(vid) || segments.length <= INITIAL_SEGMENTS_PER_VIDEO + 1;
-  const shown = isExpanded ? segments : segments.slice(0, INITIAL_SEGMENTS_PER_VIDEO);
-
-  shown.forEach(([startTime, text]) => {
-    const segRow = document.createElement('div');
-    segRow.className = 'segment-row';
-    segRow.dataset.start = String(startTime);
-    if (activePlayback && activePlayback.vid === vid && activePlayback.startTime === Number(startTime)) {
-      segRow.classList.add('playing');
+  header.append(chevron, thumbBtn, titleSpan, firstStat, spanStat, dateEl, hitsCell);
+  header.addEventListener('click', () => {
+    if (allExpanded) {
+      allExpanded = false;
+      expandAllBtn.textContent = 'Expand all';
+      expandedVideos = new Set(Object.keys(currentSegments));
+      expandedVideos.delete(vid);
+    } else if (expandedVideos.has(vid)) {
+      expandedVideos.delete(vid);
+    } else {
+      expandedVideos.add(vid);
     }
-
-    const timeSpan = document.createElement('span');
-    timeSpan.className = 'seg-time';
-    timeSpan.textContent = formatTimestamp(startTime);
-
-    const textSpan = document.createElement('span');
-    textSpan.className = 'seg-text';
-    appendHighlightedText(textSpan, text, highlightRegex);
-
-    const t = Math.max(0, Number(startTime) - 3);
-    const extLink = document.createElement('a');
-    extLink.className = 'seg-ext';
-    extLink.href = `https://www.youtube.com/watch?v=${vid}&t=${t}`;
-    extLink.target = '_blank';
-    extLink.rel = 'noopener noreferrer';
-    extLink.title = 'Open timestamp on YouTube';
-    extLink.textContent = '\u2197';
-    extLink.addEventListener('click', e => e.stopPropagation());
-
-    segRow.addEventListener('click', () => openPlayer(vid, startTime, text));
-    segRow.append(timeSpan, textSpan, extLink);
-    segList.append(segRow);
+    renderResultsList();
   });
 
-  row.append(header, segList);
+  row.append(header);
 
-  if (segments.length > INITIAL_SEGMENTS_PER_VIDEO + 1 && !allExpanded) {
-    const remaining = segments.length - INITIAL_SEGMENTS_PER_VIDEO;
-    const toggleBtn = document.createElement('button');
-    toggleBtn.type = 'button';
-    toggleBtn.className = 'seg-toggle-btn';
-    toggleBtn.textContent = isExpanded ? 'Show fewer' : `+ ${remaining} more mention${remaining !== 1 ? 's' : ''}`;
-    toggleBtn.addEventListener('click', () => {
-      if (expandedVideos.has(vid)) expandedVideos.delete(vid);
-      else expandedVideos.add(vid);
-      renderResultsList();
+  // Render expanded timestamp details only when expanded
+  if (isRowExpanded) {
+    const segWrap = document.createElement('div');
+    segWrap.className = 'segments-wrap';
+
+    const segList = document.createElement('div');
+    segList.className = 'segments-list';
+
+    const showAllSegs = fullyExpandedSegments.has(vid) || segments.length <= SEGMENTS_PER_EXPANDED_VIDEO + 2;
+    const shown = showAllSegs ? segments : segments.slice(0, SEGMENTS_PER_EXPANDED_VIDEO);
+
+    shown.forEach(([startTime, text]) => {
+      const segRow = document.createElement('div');
+      segRow.className = 'segment-row';
+      segRow.dataset.start = String(startTime);
+      if (activePlayback && activePlayback.vid === vid && activePlayback.startTime === Number(startTime)) {
+        segRow.classList.add('playing');
+      }
+
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'seg-time';
+      timeSpan.textContent = formatTimestamp(startTime);
+
+      const textSpan = document.createElement('span');
+      textSpan.className = 'seg-text';
+      appendHighlightedText(textSpan, text, highlightRegex);
+
+      const playHint = document.createElement('span');
+      playHint.className = 'seg-play-hint';
+      playHint.textContent = '\u25B6';
+      playHint.title = 'Play in inline player';
+
+      segRow.addEventListener('click', () => openPlayer(vid, startTime, text));
+      segRow.append(timeSpan, textSpan, playHint);
+      segList.append(segRow);
     });
-    row.append(toggleBtn);
+
+    segWrap.append(segList);
+
+    if (segments.length > SEGMENTS_PER_EXPANDED_VIDEO + 2) {
+      const remaining = segments.length - SEGMENTS_PER_EXPANDED_VIDEO;
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'seg-toggle-btn';
+      toggleBtn.textContent = showAllSegs ? 'Show fewer timestamps' : `+ ${remaining} more mention${remaining !== 1 ? 's' : ''}`;
+      toggleBtn.addEventListener('click', () => {
+        if (fullyExpandedSegments.has(vid)) fullyExpandedSegments.delete(vid);
+        else fullyExpandedSegments.add(vid);
+        renderResultsList();
+      });
+      segWrap.append(toggleBtn);
+    }
+
+    row.append(segWrap);
   }
 
   return row;
@@ -434,14 +493,15 @@ function renderResultsList() {
 
   const highlightRegex = new RegExp(`(${escapeRegExp(currentWord)})`, 'gi');
   const slice = entries.slice(0, visibleLimit);
+  const maxHits = entries.reduce((m, e) => Math.max(m, e.segments.length), 0);
 
   resultsList.replaceChildren();
   if (entries.length === 0) {
     const empty = document.createElement('div');
-    empty.style.padding = '16px';
+    empty.style.padding = '18px';
     empty.style.textAlign = 'center';
     empty.style.color = 'var(--text-muted)';
-    empty.style.fontSize = '0.84rem';
+    empty.style.fontSize = '0.9rem';
     empty.textContent = 'No videos match the current filter / date range.';
     resultsList.append(empty);
     visibleCountEl.textContent = '0 videos';
@@ -451,7 +511,7 @@ function renderResultsList() {
 
   const fragment = document.createDocumentFragment();
   for (const entry of slice) {
-    fragment.append(buildVideoRow(entry, highlightRegex));
+    fragment.append(buildVideoRow(entry, highlightRegex, maxHits));
   }
   resultsList.append(fragment);
 
@@ -499,12 +559,14 @@ function updateChartColors() {
 
 function jumpToVideos(videoIds) {
   if (!videoIds || videoIds.length === 0) return;
+  videoIds.forEach(id => expandedVideos.add(id));
   const entries = getFilteredSortedEntries();
   const targetIdx = entries.findIndex(e => videoIds.includes(e.vid));
   if (targetIdx >= visibleLimit) {
     visibleLimit = targetIdx + 10;
-    renderResultsList();
   }
+  renderResultsList();
+
   const firstEl = qs(`.video-row[data-video-id="${videoIds[0]}"]`, resultsList);
   if (firstEl) {
     firstEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -649,9 +711,9 @@ function renderChart(word, segments, meta, dateRange) {
         },
         tooltip: {
           backgroundColor: colors.tooltip,
-          titleFont: { size: 12, weight: '600' },
-          bodyFont: { size: 11 },
-          padding: 8,
+          titleFont: { size: 13, weight: '600' },
+          bodyFont: { size: 12 },
+          padding: 9,
           cornerRadius: 4,
           displayColors: false,
           callbacks: {
@@ -674,7 +736,7 @@ function renderChart(word, segments, meta, dateRange) {
           ticks: {
             maxRotation: 0,
             color: colors.text,
-            font: { size: 10, family: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+            font: { size: 11, family: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
             callback(value) {
               return new Date(value).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
             },
@@ -703,7 +765,7 @@ function renderChart(word, segments, meta, dateRange) {
           grid: { color: colors.grid, drawBorder: false },
           ticks: {
             color: colors.text,
-            font: { size: 10, family: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+            font: { size: 11, family: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
             padding: 6,
             maxTicksLimit: 3,
           },
@@ -743,7 +805,10 @@ function handleResponse(parsed) {
   activeRangeMax = null;
   isZoomed = false;
   visibleLimit = PAGE_SIZE;
+  allExpanded = false;
+  expandAllBtn.textContent = 'Expand all';
   expandedVideos.clear();
+  fullyExpandedSegments.clear();
   currentFilter = '';
   filterInput.value = '';
   resetZoomBtn.hidden = true;

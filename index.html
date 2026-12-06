@@ -4,6 +4,7 @@
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>Squeex VOD Search</title>
+	<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%234f46e5'/><text x='16' y='23' text-anchor='middle' font-family='sans-serif' font-weight='700' font-size='19' fill='white'>S</text></svg>">
 
 	<link rel="stylesheet" href="main.css">
 
@@ -92,7 +93,7 @@
 
 		<section id="player-dock" hidden>
 			<div id="player-frame-wrap">
-				<iframe id="player-iframe" title="YouTube video player" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+				<iframe id="player-iframe" title="YouTube video player" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
 			</div>
 			<div id="player-meta">
 				<div id="player-top">
@@ -126,6 +127,13 @@
 				</div>
 			</div>
 
+			<div id="results-table-header">
+				<span class="col-video">Video</span>
+				<span class="col-first" title="Timestamp of first mention">First</span>
+				<span class="col-span" title="Time between first and last mention">Spread</span>
+				<span class="col-date">Date</span>
+				<span class="col-hits">Hits</span>
+			</div>
 			<div id="results-list"></div>
 
 			<div id="load-more-bar" hidden>
