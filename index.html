@@ -92,17 +92,15 @@
 		<div id="info-message" hidden></div>
 
 		<section id="player-dock" hidden>
+			<div id="player-bar">
+				<button id="player-close-btn" type="button" aria-label="Close player" title="Close (Esc)">&times;</button>
+				<a id="player-ext-link" href="" target="_blank" rel="noopener noreferrer" title="Open on YouTube">YouTube &#8599;</a>
+			</div>
 			<div id="player-frame-wrap"></div>
 			<div id="player-meta">
-				<div id="player-top">
-					<div id="player-title-wrap">
-						<a id="player-title" href="" target="_blank" rel="noopener noreferrer"></a>
-						<span id="player-date"></span>
-					</div>
-					<div id="player-actions">
-						<a id="player-ext-link" href="" target="_blank" rel="noopener noreferrer" title="Open on YouTube">YouTube &#8599;</a>
-						<button id="player-close-btn" type="button" aria-label="Close player" title="Close (Esc)">&times;</button>
-					</div>
+				<div id="player-title-wrap">
+					<a id="player-title" href="" target="_blank" rel="noopener noreferrer"></a>
+					<span id="player-date"></span>
 				</div>
 				<div id="player-caption"></div>
 				<div id="player-timestamps"></div>
@@ -121,7 +119,7 @@
 						<button data-sort="newest" type="button" class="active">Newest</button>
 						<button data-sort="oldest" type="button">Oldest</button>
 						<button data-sort="mentions" type="button">Most hits</button>
-						<button data-sort="density" type="button">Density</button>
+						<button data-sort="wpm" type="button" title="Sort by overall words per minute">WPM</button>
 					</div>
 				</div>
 			</div>
@@ -130,7 +128,7 @@
 				<span class="col-video">Video</span>
 				<span class="col-timeline" title="Where mentions occur in the VOD (0%–100%)">Timeline</span>
 				<span class="col-length" title="Total video duration">Length</span>
-				<span class="col-density" title="Mentions per hour of video">Hits/hr</span>
+				<span class="col-wpm" title="Overall speaking rate across the entire VOD (words per minute)">WPM</span>
 				<span class="col-date">Date</span>
 				<span class="col-hits">Hits</span>
 			</div>

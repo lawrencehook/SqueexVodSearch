@@ -103,16 +103,9 @@ function formatDuration(seconds) {
   return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
 }
 
-function calcDensity(hitCount, durationSec) {
-  const dur = Number(durationSec) || 0;
-  if (dur <= 0 || hitCount <= 0) return 0;
-  return hitCount / (Math.max(dur, 60) / 3600);
-}
-
-function formatDensity(density) {
-  if (!density || density <= 0) return '\u2014';
-  if (density >= 100) return `${Math.round(density)}/hr`;
-  return `${density.toFixed(1)}/hr`;
+function formatWpm(wpm) {
+  const val = Math.round(Number(wpm) || 0);
+  return val > 0 ? `${val} wpm` : '\u2014';
 }
 
 function escapeRegExp(str) {
@@ -233,9 +226,14 @@ function openPlayer(vid, startTime, captionText) {
 
   playerTitle.textContent = meta ? meta.title : vid;
   playerTitle.href = `https://www.youtube.com/watch?v=${vid}&t=${t}`;
-  playerDate.textContent = meta
-    ? `${formatDate(meta.upload_date)}${meta.duration ? ` \u00B7 ${formatDuration(meta.duration)}` : ''}`
-    : '';
+  if (meta) {
+    const metaParts = [formatDate(meta.upload_date)];
+    if (meta.duration) metaParts.push(formatDuration(meta.duration));
+    if (meta.wpm) metaParts.push(formatWpm(meta.wpm));
+    playerDate.textContent = metaParts.join(' \u00B7 ');
+  } else {
+    playerDate.textContent = '';
+  }
   playerExtLink.href = `https://www.youtube.com/watch?v=${vid}&t=${t}`;
 
   const highlightRegex = new RegExp(`(${escapeRegExp(currentWord)})`, 'gi');
@@ -311,12 +309,8 @@ function getFilteredSortedEntries() {
     entries.sort((a, b) => a.ts - b.ts);
   } else if (currentSort === 'mentions') {
     entries.sort((a, b) => b.segments.length - a.segments.length || b.ts - a.ts);
-  } else if (currentSort === 'density') {
-    entries.sort((a, b) => {
-      const da = calcDensity(a.segments.length, a.meta.duration);
-      const db = calcDensity(b.segments.length, b.meta.duration);
-      return db - da || b.segments.length - a.segments.length || b.ts - a.ts;
-    });
+  } else if (currentSort === 'wpm') {
+    entries.sort((a, b) => (Number(b.meta.wpm) || 0) - (Number(a.meta.wpm) || 0) || b.ts - a.ts);
   }
 
   return entries;
@@ -442,10 +436,10 @@ function buildVideoRow(entry, highlightRegex, maxHits) {
   lengthStat.className = 'col-stat stat-length';
   lengthStat.textContent = formatDuration(duration);
 
-  const densityVal = calcDensity(segments.length, duration);
-  const densityStat = document.createElement('span');
-  densityStat.className = 'col-stat stat-density';
-  densityStat.textContent = formatDensity(densityVal);
+  const wpmStat = document.createElement('span');
+  wpmStat.className = 'col-stat stat-wpm';
+  wpmStat.textContent = formatWpm(meta.wpm);
+  if (meta.wpm) wpmStat.title = `Overall speaking rate: ${meta.wpm} words per minute`;
 
   const dateEl = document.createElement('span');
   dateEl.className = 'col-stat stat-date';
@@ -466,7 +460,7 @@ function buildVideoRow(entry, highlightRegex, maxHits) {
   barTrack.append(barFill);
   hitsCell.append(badge, barTrack);
 
-  header.append(chevron, thumbBtn, titleSpan, timelineEl, lengthStat, densityStat, dateEl, hitsCell);
+  header.append(chevron, thumbBtn, titleSpan, timelineEl, lengthStat, wpmStat, dateEl, hitsCell);
   header.addEventListener('click', () => {
     if (allExpanded) {
       allExpanded = false;

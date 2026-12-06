@@ -3,12 +3,14 @@ const path = require('path');
 
 const db = new Database(path.join(__dirname, '..', 'data', 'squeex.db'), { readonly: true });
 
-// Cache meta (small — vid, title, upload_date, duration for all videos)
+// Cache meta (small — vid, title, upload_date, duration, wpm for all videos)
 const meta = {};
 let minUploadDate = Infinity;
 let maxUploadDate = -Infinity;
 
-for (const row of db.prepare('SELECT vid, title, upload_date, substr(idx_to_time, -32) AS tail FROM videos').iterate()) {
+for (const row of db.prepare(
+	"SELECT vid, title, upload_date, length(full_text) - length(replace(full_text, ' ', '')) AS words, substr(idx_to_time, -32) AS tail FROM videos"
+).iterate()) {
 	const yyyymmdd = row.upload_date.toString();
 	const year  = Number(yyyymmdd.substring(0, 4));
 	const month = Number(yyyymmdd.substring(4, 6));
@@ -20,11 +22,14 @@ for (const row of db.prepare('SELECT vid, title, upload_date, substr(idx_to_time
 
 	const durMatch = row.tail ? row.tail.match(/:\s*(\d+)\s*\}$/) : null;
 	const duration = durMatch ? Number(durMatch[1]) : 0;
+	const words = Number(row.words) || 0;
+	const wpm = duration >= 60 && words > 0 ? Math.round(words / (duration / 60)) : 0;
 
 	meta[row.vid] = {
 		title: row.title,
 		upload_date: dateObj,
 		duration,
+		wpm,
 	};
 }
 

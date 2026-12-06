@@ -500,12 +500,19 @@ body {
 #player-dock {
 	display: flex;
 	flex-direction: column;
-	gap: 12px;
-	padding: 14px;
+	gap: 10px;
+	padding: 12px 14px 14px;
 	background: var(--bg-subtle);
 	border: 1px solid var(--accent);
 	border-radius: var(--radius);
 	scroll-margin-top: 66px;
+}
+
+#player-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
 }
 
 #player-frame-wrap {
@@ -775,7 +782,7 @@ body {
 }
 
 #results-table-header .col-length,
-#results-table-header .col-density,
+#results-table-header .col-wpm,
 #results-table-header .col-date,
 #results-table-header .col-hits {
 	text-align: right;
@@ -898,7 +905,7 @@ body {
 	white-space: nowrap;
 }
 
-.col-stat.stat-density {
+.col-stat.stat-wpm {
 	color: var(--text-secondary);
 }
 
@@ -1114,7 +1121,7 @@ mark {
 
 	#results-table-header .col-timeline,
 	#results-table-header .col-length,
-	#results-table-header .col-density {
+	#results-table-header .col-wpm {
 		display: none;
 	}
 
@@ -1125,7 +1132,7 @@ mark {
 
 	.video-row-header .vod-timeline,
 	.video-row-header .stat-length,
-	.video-row-header .stat-density {
+	.video-row-header .stat-wpm {
 		display: none;
 	}
 
