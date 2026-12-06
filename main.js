@@ -23,6 +23,8 @@ const chartPanel = qs('#chart-panel');
 const statsMain = qs('#stats-main');
 const statsUpdated = qs('#stats-updated');
 const resetZoomBtn = qs('#reset-zoom-btn');
+const zoomInBtn = qs('#zoom-in-btn');
+const zoomOutBtn = qs('#zoom-out-btn');
 const rangeBtns = qsa('#chart-range-buttons button');
 const ctx = qs('#barchart');
 const chartHint = qs('#chart-hint');
@@ -182,6 +184,11 @@ const hoverDatePlugin = {
   id: 'hoverDate',
   afterEvent(chartInstance, args) {
     const event = args.event;
+    // Skip redraws while dragging/panning so zoom selection box renders cleanly
+    if (event.native && event.native.buttons) {
+      hoverDateX = null;
+      return;
+    }
     const prevX = hoverDateX;
     if (event.type === 'mousemove' && args.inChartArea) {
       hoverDateX = event.x;
@@ -885,7 +892,7 @@ function updateChartHint(unit) {
   pill.className = 'bucket-pill';
   pill.textContent = browseAllMode ? `${unitLabel} (VODs)` : unitLabel;
   const tip = document.createElement('span');
-  tip.textContent = 'Drag chart to zoom \u00B7 click a bar to jump \u00B7 double-click to reset';
+  tip.textContent = 'Scroll or drag to zoom \u00B7 Shift+drag to pan \u00B7 click bar to jump \u00B7 dbl-click to reset';
   chartHint.append(pill, tip);
 }
 
@@ -1039,11 +1046,28 @@ function renderChart(labelName, segments, meta, dateRange) {
       plugins: {
         legend: { display: false },
         zoom: {
+          pan: {
+            enabled: true,
+            mode: 'x',
+            modifierKey: 'shift',
+            onPanComplete: () => {
+              rangeBtns.forEach(b => b.classList.remove('active'));
+              onChartRangeChanged();
+            },
+          },
           zoom: {
+            wheel: {
+              enabled: true,
+              speed: 0.12,
+            },
+            pinch: {
+              enabled: true,
+            },
             drag: {
               enabled: true,
-              backgroundColor: 'rgba(79, 70, 229, 0.14)',
-              borderColor: 'rgba(79, 70, 229, 0.45)',
+              threshold: 8,
+              backgroundColor: 'rgba(79, 70, 229, 0.18)',
+              borderColor: 'rgba(79, 70, 229, 0.6)',
               borderWidth: 1,
             },
             mode: 'x',
@@ -1053,7 +1077,11 @@ function renderChart(labelName, segments, meta, dateRange) {
             },
           },
           limits: {
-            x: { min: globalMin.getTime(), max: globalMax.getTime() },
+            x: {
+              min: globalMin.getTime(),
+              max: globalMax.getTime(),
+              minRange: 14 * 86400000,
+            },
           },
         },
         tooltip: {
@@ -1338,6 +1366,18 @@ shareBtn.addEventListener('click', async () => {
 });
 
 resetZoomBtn.addEventListener('click', resetZoom);
+zoomInBtn.addEventListener('click', () => {
+  if (!chart) return;
+  chart.zoom(1.6);
+  rangeBtns.forEach(b => b.classList.remove('active'));
+  onChartRangeChanged();
+});
+zoomOutBtn.addEventListener('click', () => {
+  if (!chart) return;
+  chart.zoom(0.625);
+  rangeBtns.forEach(b => b.classList.remove('active'));
+  onChartRangeChanged();
+});
 rangeBtns.forEach(btn => btn.addEventListener('click', () => setChartRange(btn.dataset.range)));
 
 expandAllBtn.addEventListener('click', () => {

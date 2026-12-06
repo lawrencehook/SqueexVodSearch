@@ -426,6 +426,7 @@ body {
 	border-color: var(--accent);
 }
 
+#chart-zoom-buttons,
 #chart-range-buttons {
 	display: inline-flex;
 	border: 1px solid var(--border);
@@ -434,6 +435,7 @@ body {
 	background: var(--bg);
 }
 
+#chart-zoom-buttons button,
 #chart-range-buttons button {
 	height: 26px;
 	padding: 0 10px;
@@ -447,10 +449,18 @@ body {
 	cursor: pointer;
 }
 
+#chart-zoom-buttons button {
+	padding: 0 9px;
+	font-size: 0.9rem;
+	font-weight: 600;
+}
+
+#chart-zoom-buttons button:last-child,
 #chart-range-buttons button:last-child {
 	border-right: none;
 }
 
+#chart-zoom-buttons button:hover,
 #chart-range-buttons button:hover {
 	color: var(--text);
 	background: var(--bg-hover);
