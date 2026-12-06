@@ -36,9 +36,7 @@ const updatedAt = updatedAtRow ? updatedAtRow.value : '';
 const stmtWordJoin = db.prepare(
 	'SELECT w.vid, w.segment_indexes, v.segments FROM word_map w JOIN videos v ON w.vid = v.vid WHERE w.word = ?'
 );
-const stmtWordVids = db.prepare('SELECT vid FROM word_map WHERE word = ?');
 const stmtPhraseAll = db.prepare('SELECT vid, full_text, idx_to_time FROM videos WHERE instr(full_text, ?) > 0');
-const stmtVideoById = db.prepare('SELECT vid, full_text, idx_to_time FROM videos WHERE vid = ? AND instr(full_text, ?) > 0');
 
 // https://stackoverflow.com/questions/3446170/escape-string-for-use-in-javascript-regex
 function escapeRegExp(string) {
@@ -81,29 +79,12 @@ function getPhrase(phrase) {
 	const regex = new RegExp(escapeRegExp(normalized), 'gi');
 	const segmentData = {};
 
-	// Pre-filter candidate video IDs via word_map for tokens present in the index
-	const tokens = [...new Set(normalized.split(/\s+/).filter(Boolean))];
-	let candidateVids = null;
-	for (const tok of tokens) {
-		const vidRows = stmtWordVids.all(tok);
-		if (vidRows.length === 0) continue; // stopword or partial token; skip from pre-filter
-		const tokSet = new Set(vidRows.map(r => r.vid));
-		if (candidateVids === null) {
-			candidateVids = tokSet;
-		} else {
-			for (const v of candidateVids) {
-				if (!tokSet.has(v)) candidateVids.delete(v);
-			}
-		}
-		if (candidateVids.size === 0) break;
-	}
-
-	function extractFromRow(row) {
+	for (const row of stmtPhraseAll.iterate(normalized)) {
 		const text = row.full_text;
-		if (!text) return;
+		if (!text) continue;
 
 		const indices = Array.from(text.matchAll(regex)).map(m => m.index);
-		if (indices.length === 0) return;
+		if (indices.length === 0) continue;
 
 		const idx_to_time = JSON.parse(row.idx_to_time);
 
@@ -128,17 +109,6 @@ function getPhrase(phrase) {
 		});
 
 		if (segments.length > 0) segmentData[row.vid] = segments;
-	}
-
-	if (candidateVids !== null) {
-		for (const vid of candidateVids) {
-			const row = stmtVideoById.get(vid, normalized);
-			if (row) extractFromRow(row);
-		}
-	} else {
-		for (const row of stmtPhraseAll.iterate(normalized)) {
-			extractFromRow(row);
-		}
 	}
 
 	return { word: normalized, segments: segmentData, meta: pickMeta(segmentData), dateRange, updatedAt };
